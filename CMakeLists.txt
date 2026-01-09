@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(WindowsMusicToNote LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_executable(WindowsMusicToNote WIN32
+  main.cpp
+  MainWindow.cpp
+  AudioParser.cpp
+  NoteDetector.cpp
+  SheetRenderer.cpp
+)
+
+target_include_directories(WindowsMusicToNote PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# Win32 Unicode entrypoint (wWinMain) + common MSVC quality-of-life defines
+target_compile_definitions(WindowsMusicToNote PRIVATE
+  UNICODE
+  _UNICODE
+  NOMINMAX
+)
+
+if (MSVC)
+  # Ensure UTF-8 source decoding so Chinese comments/strings don't break tokenization on some code pages.
+  target_compile_options(WindowsMusicToNote PRIVATE /W4 /permissive- /EHsc /utf-8)
+elseif (MINGW)
+  # MinGW needs -municode for wWinMain entry point
+  target_link_options(WindowsMusicToNote PRIVATE -municode)
+endif()
+
+target_link_libraries(WindowsMusicToNote PRIVATE
+  user32
+  gdi32
+  comdlg32
+)
+
