@@ -10,6 +10,9 @@
 #include <algorithm>       // std::min/std::max
 #include <windowsx.h>      // 获取控制参数宏
 #include <shellapi.h>      // 拖拽文件支持
+#include <commctrl.h>      // 现代控件
+
+#pragma comment(lib, "comctl32.lib")
 
 // 全局静态变量：窗口类的指针
 static MainWindow* g_window = nullptr;
@@ -33,6 +36,10 @@ LRESULT CALLBACK MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
 // 构造函数：注册窗口类并创建窗口
 MainWindow::MainWindow(HINSTANCE hInstance) : hInst(hInstance) {
+    // 初始化 Common Controls（启用现代视觉样式）
+    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES };
+    InitCommonControlsEx(&icc);
+
     const wchar_t CLASS_NAME[] = L"MusicToSheetClass";
 
     // 1. 初始化窗口类结构
@@ -42,6 +49,7 @@ MainWindow::MainWindow(HINSTANCE hInstance) : hInst(hInstance) {
     wc.lpszClassName = CLASS_NAME;           // 窗口类名
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1); // 背景色
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);     // 光标样式
+    wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);   // 应用图标
 
     // 注册窗口类
     ATOM clsAtom = RegisterClassW(&wc);
@@ -53,15 +61,15 @@ MainWindow::MainWindow(HINSTANCE hInstance) : hInst(hInstance) {
         return;
     }
 
-    // 2. 创建应用窗口
+    // 2. 创建无边框窗口（自定义标题栏）
     hwnd = CreateWindowExW(
-        0,                          // 扩展风格（无）
+        WS_EX_APPWINDOW,            // 任务栏显示图标
         CLASS_NAME,                 // 窗口类名
-        L"音频转乐谱工具",           // 窗口标题
-        WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME & ~WS_MAXIMIZEBOX, // 窗口风格（禁用调整尺寸/最大化按钮）
-        100, 100,                   // 窗口位置（屏幕左上x=100, y=100）
-        WINDOW_WIDTH, WINDOW_HEIGHT,// 窗口尺寸（使用常数窗口宽高）
-        NULL, NULL,                 // 父窗口/菜单句柄（无）
+        L"音频转乐谱工具",           // 窗口标题（任务栏显示）
+        WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN, // 无边框弹出窗口
+        100, 100,                   // 窗口位置
+        WINDOW_WIDTH, WINDOW_HEIGHT,// 窗口尺寸
+        NULL, NULL,                 // 父窗口/菜单句柄
         hInstance,                  // 应用实例
         this                        // 传递MainWindow实例给WndProc
     );
@@ -83,8 +91,8 @@ int MainWindow::Run() {
         return -1;
     }
 
-    // 显示窗口
-    ShowWindow(hwnd, SW_SHOW);
+    // 窗口淡入动画（200ms）
+    AnimateWindow(hwnd, 200, AW_BLEND | AW_ACTIVATE);
     UpdateWindow(hwnd);
 
     // 消息循环
@@ -102,10 +110,11 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     switch (msg) {
         // 自定义消息：处理音频解析完成后的刷新
     case WM_AUDIO_PARSED: {
-        // 刷新乐谱区域控件
-        HWND hSheet = GetDlgItem(hwnd, ID_SHEET_AREA);
-        InvalidateRect(hSheet, NULL, TRUE);
-        UpdateWindow(hSheet);
+        parseProgress = 100;
+        // 刷新乐谱区域和状态栏
+        InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
+        InvalidateRect(GetDlgItem(hwnd, ID_STATUSBAR), NULL, FALSE);
+        UpdateWindow(hwnd);
         return 0;
     }
 
@@ -117,41 +126,83 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 
     // 自定义消息：更新进度显示
     case WM_PROGRESS: {
-        int progress = static_cast<int>(wParam);
-        wchar_t status[128];
-        swprintf_s(status, L"正在解析音频... %d%%", progress);
-        SetWindowTextW(GetDlgItem(hwnd, ID_STATUS_TEXT), status);
+        parseProgress = static_cast<int>(wParam);
+        // 刷新状态栏和乐谱区域
+        InvalidateRect(GetDlgItem(hwnd, ID_STATUSBAR), NULL, FALSE);
+        InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, FALSE);
         return 0;
     }
 
     // 创建窗口时的初始化
     case WM_CREATE: {
+        // 创建现代字体
+        hFont = CreateFontW(
+            -14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            L"Segoe UI"
+        );
+
+        // 创建图标字体
+        hIconFont = CreateFontW(
+            -12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            L"Segoe MDL2 Assets"
+        );
+
+        int yOffset = TITLEBAR_HEIGHT + 10;  // 标题栏下方偏移
+
+        // 标题栏按钮 - 最小化
+        CreateWindowExW(0, L"BUTTON", L"─",
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            WINDOW_WIDTH - 138, 0, 46, TITLEBAR_HEIGHT,
+            hwnd, (HMENU)ID_BTN_MINIMIZE, hInst, NULL);
+
+        // 标题栏按钮 - 最大化（禁用）
+        CreateWindowExW(0, L"BUTTON", L"□",
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
+            WINDOW_WIDTH - 92, 0, 46, TITLEBAR_HEIGHT,
+            hwnd, (HMENU)ID_BTN_MAXIMIZE, hInst, NULL);
+
+        // 标题栏按钮 - 关闭
+        CreateWindowExW(0, L"BUTTON", L"✕",
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            WINDOW_WIDTH - 46, 0, 46, TITLEBAR_HEIGHT,
+            hwnd, (HMENU)ID_BTN_CLOSE, hInst, NULL);
+
         // 1. 选择音频文件按钮
-        CreateWindowExW(0, L"BUTTON", L"选择音频文件",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            20, 20, 150, 30,
+        CreateWindowExW(0, L"BUTTON", L"🎵 选择音频",
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            CONTENT_PADDING, yOffset, 140, 36,
             hwnd, (HMENU)ID_BTN_SELECT_AUDIO, hInst, NULL);
 
-        // 2. 保存乐谱图片按钮，初始禁用
-        CreateWindowExW(0, L"BUTTON", L"保存乐谱图片",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_DISABLED,
-            180, 20, 150, 30,
+        // 2. 保存乐谱图片按钮
+        CreateWindowExW(0, L"BUTTON", L"💾 保存乐谱",
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
+            CONTENT_PADDING + 155, yOffset, 140, 36,
             hwnd, (HMENU)ID_BTN_SAVE, hInst, NULL);
 
-        // 3. 乐谱区域 - 使用 SS_OWNERDRAW 以便自定义绘制
-        CreateWindowExW(WS_EX_CLIENTEDGE, L"STATIC", L"",
+        // 3. 乐谱区域
+        CreateWindowExW(0, L"STATIC", L"",
             WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
-            20, 70, SHEET_WIDTH, SHEET_HEIGHT,
+            CONTENT_PADDING, yOffset + 50, SHEET_WIDTH, SHEET_HEIGHT,
             hwnd, (HMENU)ID_SHEET_AREA, hInst, NULL);
 
-        // 4. 状态信息静态控制
-        CreateWindowExW(0, L"STATIC", L"就绪（支持拖拽WAV文件到窗口）",
-            WS_CHILD | WS_VISIBLE | SS_LEFT,
-            20, SHEET_HEIGHT + 80, SHEET_WIDTH, 20,
-            hwnd, (HMENU)ID_STATUS_TEXT, hInst, NULL);
+        // 4. 状态栏区域
+        CreateWindowExW(0, L"STATIC", L"",
+            WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
+            CONTENT_PADDING, yOffset + 50 + SHEET_HEIGHT + 10, SHEET_WIDTH, 28,
+            hwnd, (HMENU)ID_STATUSBAR, hInst, NULL);
 
         // 5. 启用拖拽文件支持
         DragAcceptFiles(hwnd, TRUE);
+
+        // 6. 设置窗口圆角区域
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HRGN hRgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, 12, 12);
+        SetWindowRgn(hwnd, hRgn, TRUE);
 
         return 0;
     }
@@ -166,50 +217,202 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     case WM_COMMAND: {
         int ctrlId = LOWORD(wParam);
         if (ctrlId == ID_BTN_SELECT_AUDIO) {
-            OnSelectAudio(); // 处理选择WAV音频文件
+            OnSelectAudio();
         }
         else if (ctrlId == ID_BTN_SAVE) {
-            OnSaveSheet();   // 处理保存乐谱图片
+            OnSaveSheet();
+        }
+        else if (ctrlId == ID_BTN_MINIMIZE) {
+            ShowWindow(hwnd, SW_MINIMIZE);
+        }
+        else if (ctrlId == ID_BTN_CLOSE) {
+            PostQuitMessage(0);
         }
         return 0;
     }
 
-    // 自绘控件消息 - 绘制乐谱区域
+    // 非客户区点击测试（用于窗口拖拽）
+    case WM_NCHITTEST: {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        ScreenToClient(hwnd, &pt);
+        
+        // 标题栏区域（排除按钮区域）
+        if (pt.y < TITLEBAR_HEIGHT && pt.x < WINDOW_WIDTH - 138) {
+            return HTCAPTION;  // 允许拖拽
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    // 自绘控件消息
     case WM_DRAWITEM: {
         LPDRAWITEMSTRUCT pDIS = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
+        
+        // 绘制标题栏按钮
+        if (pDIS->CtlID == ID_BTN_MINIMIZE || pDIS->CtlID == ID_BTN_MAXIMIZE || pDIS->CtlID == ID_BTN_CLOSE) {
+            wchar_t btnText[8] = L"";
+            GetWindowTextW(pDIS->hwndItem, btnText, 8);
+            
+            // 背景颜色
+            COLORREF bgColor = RGB(255, 255, 255);  // 标题栏背景
+            COLORREF textColor = RGB(80, 80, 80);
+            
+            bool isHover = (pDIS->hwndItem == hoveredButton);
+            bool isPressed = (pDIS->itemState & ODS_SELECTED);
+            bool isDisabled = (pDIS->itemState & ODS_DISABLED);
+            
+            if (pDIS->CtlID == ID_BTN_CLOSE) {
+                if (isPressed) {
+                    bgColor = RGB(196, 43, 28);
+                    textColor = RGB(255, 255, 255);
+                } else if (isHover) {
+                    bgColor = RGB(232, 17, 35);
+                    textColor = RGB(255, 255, 255);
+                }
+            } else {
+                if (isDisabled) {
+                    textColor = RGB(180, 180, 180);
+                } else if (isPressed) {
+                    bgColor = RGB(204, 204, 204);
+                } else if (isHover) {
+                    bgColor = RGB(229, 229, 229);
+                }
+            }
+            
+            HBRUSH hBrush = CreateSolidBrush(bgColor);
+            FillRect(pDIS->hDC, &pDIS->rcItem, hBrush);
+            DeleteObject(hBrush);
+            
+            SetBkMode(pDIS->hDC, TRANSPARENT);
+            SetTextColor(pDIS->hDC, textColor);
+            HFONT oldFont = (HFONT)SelectObject(pDIS->hDC, hFont);
+            DrawTextW(pDIS->hDC, btnText, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(pDIS->hDC, oldFont);
+            return TRUE;
+        }
+        
+        // 绘制圆角按钮
+        if (pDIS->CtlID == ID_BTN_SELECT_AUDIO || pDIS->CtlID == ID_BTN_SAVE) {
+            wchar_t btnText[64] = L"";
+            GetWindowTextW(pDIS->hwndItem, btnText, 64);
+            
+            ButtonState state = ButtonState::Normal;
+            if (pDIS->itemState & ODS_DISABLED) {
+                state = ButtonState::Disabled;
+            } else if (pDIS->itemState & ODS_SELECTED) {
+                state = ButtonState::Pressed;
+            } else if (pDIS->hwndItem == hoveredButton) {
+                state = ButtonState::Hover;
+            }
+            
+            DrawRoundedButton(pDIS->hDC, pDIS->rcItem, btnText, state, true);
+            return TRUE;
+        }
+        
+        // 绘制乐谱区域
         if (pDIS->CtlID == ID_SHEET_AREA) {
-            // 填充白色背景
-            HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
-            FillRect(pDIS->hDC, &pDIS->rcItem, whiteBrush);
-            DeleteObject(whiteBrush);
-
-            if (hasNotes && !isProcessing) {
-                // 绘制乐谱
-                SheetRenderer::Draw(pDIS->hDC, pDIS->rcItem, chords, noteGroups);
-
-                // 更新状态信息
-                wchar_t status[256];
-                swprintf_s(status, L"已检测到%zu个和弦，%zu个音符组",
-                    chords.size(), noteGroups.size());
-                SetWindowTextW(GetDlgItem(hwnd, ID_STATUS_TEXT), status);
-            }
-            else if (!hasNotes && !isProcessing) {
-                // 显示提示文字
-                SetBkMode(pDIS->hDC, TRANSPARENT);
-                SetTextColor(pDIS->hDC, RGB(128, 128, 128));
-                DrawTextW(pDIS->hDC, L"请选择或拖拽音频文件（WAV/MP3）", -1, &pDIS->rcItem,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            }
-            else if (isProcessing) {
-                // 显示处理中提示
-                SetBkMode(pDIS->hDC, TRANSPARENT);
-                SetTextColor(pDIS->hDC, RGB(0, 0, 255));
-                DrawTextW(pDIS->hDC, L"正在解析音频，请稍候...", -1, &pDIS->rcItem,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            }
+            DrawSheetArea(pDIS->hDC, pDIS->rcItem);
+            return TRUE;
+        }
+        
+        // 绘制状态栏
+        if (pDIS->CtlID == ID_STATUSBAR) {
+            DrawModernStatusBar(pDIS->hDC, pDIS->rcItem);
             return TRUE;
         }
         break;
+    }
+
+    // 鼠标移动 - 检测按钮悬停
+    case WM_MOUSEMOVE: {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        HWND hChild = ChildWindowFromPoint(hwnd, pt);
+        
+        if (hChild != hoveredButton) {
+            HWND oldHover = hoveredButton;
+            hoveredButton = nullptr;
+            
+            // 检查是否悬停在按钮上
+            if (hChild == GetDlgItem(hwnd, ID_BTN_SELECT_AUDIO) ||
+                hChild == GetDlgItem(hwnd, ID_BTN_SAVE) ||
+                hChild == GetDlgItem(hwnd, ID_BTN_MINIMIZE) ||
+                hChild == GetDlgItem(hwnd, ID_BTN_MAXIMIZE) ||
+                hChild == GetDlgItem(hwnd, ID_BTN_CLOSE)) {
+                hoveredButton = hChild;
+                // 功能按钮使用手型光标，标题栏按钮使用箭头
+                if (hChild == GetDlgItem(hwnd, ID_BTN_SELECT_AUDIO) ||
+                    hChild == GetDlgItem(hwnd, ID_BTN_SAVE)) {
+                    SetCursor(LoadCursor(NULL, IDC_HAND));
+                }
+            }
+            
+            // 重绘之前和当前悬停的按钮
+            if (oldHover) InvalidateRect(oldHover, NULL, FALSE);
+            if (hoveredButton) InvalidateRect(hoveredButton, NULL, FALSE);
+        }
+        
+        // 启用鼠标追踪（检测鼠标离开）
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+        TrackMouseEvent(&tme);
+        return 0;
+    }
+
+    // 鼠标离开窗口
+    case WM_MOUSELEAVE: {
+        if (hoveredButton) {
+            HWND oldHover = hoveredButton;
+            hoveredButton = nullptr;
+            InvalidateRect(oldHover, NULL, FALSE);
+        }
+        return 0;
+    }
+
+    // 擦除背景 - 绘制标题栏和窗口背景
+    case WM_ERASEBKGND: {
+        HDC hdc = (HDC)wParam;
+        RECT clientRect;
+        GetClientRect(hwnd, &clientRect);
+        
+        // 绘制窗口背景
+        HBRUSH bgBrush = CreateSolidBrush(RGB(250, 250, 250));
+        FillRect(hdc, &clientRect, bgBrush);
+        DeleteObject(bgBrush);
+        
+        // 绘制标题栏背景
+        RECT titleRect = { 0, 0, clientRect.right, TITLEBAR_HEIGHT };
+        HBRUSH titleBrush = CreateSolidBrush(RGB(255, 255, 255));
+        FillRect(hdc, &titleRect, titleBrush);
+        DeleteObject(titleBrush);
+        
+        // 绘制标题栏底部分隔线
+        HPEN linePen = CreatePen(PS_SOLID, 1, RGB(230, 230, 230));
+        HPEN oldPen = (HPEN)SelectObject(hdc, linePen);
+        MoveToEx(hdc, 0, TITLEBAR_HEIGHT - 1, NULL);
+        LineTo(hdc, clientRect.right, TITLEBAR_HEIGHT - 1);
+        SelectObject(hdc, oldPen);
+        DeleteObject(linePen);
+        
+        // 绘制标题
+        SetBkMode(hdc, TRANSPARENT);
+        HFONT titleFont = CreateFontW(
+            -15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            GB2312_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            L"Microsoft YaHei UI"
+        );
+        HFONT oldFont = (HFONT)SelectObject(hdc, titleFont);
+        
+        // 应用图标
+        SetTextColor(hdc, RGB(0, 120, 212));
+        TextOutW(hdc, 12, (TITLEBAR_HEIGHT - 15) / 2, L"♪", 1);
+        
+        // 标题文字
+        SetTextColor(hdc, RGB(50, 50, 50));
+        TextOutW(hdc, 32, (TITLEBAR_HEIGHT - 15) / 2, L"音频转乐谱工具", 7);
+        
+        SelectObject(hdc, oldFont);
+        DeleteObject(titleFont);
+        
+        return TRUE;  // 已处理背景擦除
     }
 
     // 窗口重绘消息
@@ -249,11 +452,57 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-// 绘制主窗口（乐谱绘制已移至 WM_DRAWITEM）
+// 绘制主窗口
 void MainWindow::OnPaint() {
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(hwnd, &ps);
-    // 主窗口不需要特殊绘制，乐谱区域由 WM_DRAWITEM 处理
+    
+    RECT clientRect;
+    GetClientRect(hwnd, &clientRect);
+    
+    // 绘制窗口背景
+    HBRUSH bgBrush = CreateSolidBrush(RGB(250, 250, 250));
+    FillRect(hdc, &clientRect, bgBrush);
+    DeleteObject(bgBrush);
+    
+    // 绘制标题栏背景
+    RECT titleRect = { 0, 0, clientRect.right, TITLEBAR_HEIGHT };
+    HBRUSH titleBrush = CreateSolidBrush(RGB(255, 255, 255));
+    FillRect(hdc, &titleRect, titleBrush);
+    DeleteObject(titleBrush);
+    
+    // 绘制标题栏底部分隔线
+    HPEN linePen = CreatePen(PS_SOLID, 1, RGB(230, 230, 230));
+    HPEN oldPen = (HPEN)SelectObject(hdc, linePen);
+    MoveToEx(hdc, 0, TITLEBAR_HEIGHT - 1, NULL);
+    LineTo(hdc, clientRect.right, TITLEBAR_HEIGHT - 1);
+    SelectObject(hdc, oldPen);
+    DeleteObject(linePen);
+    
+    // 绘制标题
+    SetBkMode(hdc, TRANSPARENT);
+    
+    // 创建标题字体
+    HFONT titleFont = CreateFontW(
+        -15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        GB2312_CHARSET,  // 使用中文字符集
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        L"Microsoft YaHei UI"  // 微软雅黑
+    );
+    HFONT oldFont = (HFONT)SelectObject(hdc, titleFont);
+    
+    // 应用图标（蓝色音符）
+    SetTextColor(hdc, RGB(0, 120, 212));
+    TextOutW(hdc, 12, (TITLEBAR_HEIGHT - 15) / 2, L"♪", 1);
+    
+    // 标题文字
+    SetTextColor(hdc, RGB(50, 50, 50));
+    TextOutW(hdc, 32, (TITLEBAR_HEIGHT - 15) / 2, L"音频转乐谱工具", 7);
+    
+    SelectObject(hdc, oldFont);
+    DeleteObject(titleFont);
+    
     EndPaint(hwnd, &ps);
 }
 
@@ -321,7 +570,11 @@ void MainWindow::OnDropFiles(HDROP hDrop) {
 void MainWindow::ProcessAudioFile(const std::wstring& filePath) {
     currentFilePath = filePath;
     isProcessing = true;
-    SetWindowTextW(GetDlgItem(hwnd, ID_STATUS_TEXT), L"正在解析音频...");
+    parseProgress = 0;
+    
+    // 刷新界面
+    InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
+    InvalidateRect(GetDlgItem(hwnd, ID_STATUSBAR), NULL, FALSE);
 
     // 启动线程解析音频文件
     std::thread parseThread([this]() {
@@ -337,6 +590,8 @@ void MainWindow::ProcessAudioFile(const std::wstring& filePath) {
         // 更新UI：启用保存按钮，并刷新窗口
         if (hasNotes) {
             EnableWindow(GetDlgItem(hwnd, ID_BTN_SAVE), TRUE);
+            // 重绘保存按钮
+            InvalidateRect(GetDlgItem(hwnd, ID_BTN_SAVE), NULL, FALSE);
         }
         PostMessageW(hwnd, WM_AUDIO_PARSED, 0, 0);
         });
@@ -356,12 +611,9 @@ std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
         return {};
     }
 
-    // 2. 更新状态：显示音频基本信息
-    wchar_t status[256];
-    const wchar_t* formatName = (info.format == AudioFormat::MP3) ? L"MP3" : L"WAV";
-    swprintf_s(status, L"格式:%s, 采样率:%d Hz, 时长:%.1f秒",
-        formatName, info.sampleRate, info.duration);
-    SetWindowTextW(GetDlgItem(hwnd, ID_STATUS_TEXT), status);
+    // 2. 保存音频信息（用于状态栏显示）
+    audioFormat = (info.format == AudioFormat::MP3) ? L"MP3" : L"WAV";
+    audioDuration = info.duration;
 
     // 3. 检测和弦信息
     return NoteDetector::DetectChords(pcmData, info.sampleRate);
@@ -586,4 +838,206 @@ void MainWindow::ShowError(const wchar_t* message) {
 // 显示一般信息的函数
 void MainWindow::ShowInfo(const wchar_t* message) {
     MessageBoxW(hwnd, message, L"提示", MB_ICONINFORMATION | MB_OK);
+}
+
+// 绘制圆角按钮
+void MainWindow::DrawRoundedButton(HDC hdc, const RECT& rc, const wchar_t* text,
+                                    ButtonState state, bool hasIcon) {
+    // 颜色配置（极简风格）
+    COLORREF bgColor, textColor, borderColor;
+    switch (state) {
+    case ButtonState::Hover:
+        bgColor = RGB(229, 229, 229);    // #E5E5E5
+        textColor = RGB(32, 32, 32);
+        borderColor = RGB(200, 200, 200);
+        break;
+    case ButtonState::Pressed:
+        bgColor = RGB(204, 204, 204);    // #CCCCCC
+        textColor = RGB(32, 32, 32);
+        borderColor = RGB(180, 180, 180);
+        break;
+    case ButtonState::Disabled:
+        bgColor = RGB(245, 245, 245);    // #F5F5F5
+        textColor = RGB(160, 160, 160);
+        borderColor = RGB(220, 220, 220);
+        break;
+    default: // Normal
+        bgColor = RGB(240, 240, 240);    // #F0F0F0
+        textColor = RGB(48, 48, 48);
+        borderColor = RGB(210, 210, 210);
+        break;
+    }
+
+    // 创建圆角区域
+    int radius = 6;
+    HRGN hRgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, radius * 2, radius * 2);
+    
+    // 填充背景
+    HBRUSH hBrush = CreateSolidBrush(bgColor);
+    FillRgn(hdc, hRgn, hBrush);
+    DeleteObject(hBrush);
+    
+    // 绘制边框
+    HPEN hPen = CreatePen(PS_SOLID, 1, borderColor);
+    HPEN oldPen = (HPEN)SelectObject(hdc, hPen);
+    HBRUSH oldBrush = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(hPen);
+    DeleteObject(hRgn);
+
+    // 绘制文本
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, textColor);
+    HFONT oldFont = (HFONT)SelectObject(hdc, hFont);
+    
+    RECT textRect = rc;
+    DrawTextW(hdc, text, -1, &textRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    
+    SelectObject(hdc, oldFont);
+}
+
+// 绘制乐谱区域
+void MainWindow::DrawSheetArea(HDC hdc, const RECT& rc) {
+    // 填充白色背景
+    HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
+    FillRect(hdc, &rc, whiteBrush);
+    DeleteObject(whiteBrush);
+    
+    // 绘制柔和边框（圆角效果通过绘制来模拟）
+    HPEN borderPen = CreatePen(PS_SOLID, 1, RGB(220, 220, 220));
+    HPEN oldPen = (HPEN)SelectObject(hdc, borderPen);
+    HBRUSH oldBrush = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    RoundRect(hdc, rc.left, rc.top, rc.right - 1, rc.bottom - 1, 8, 8);
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(borderPen);
+    
+    // 绘制轻微内阴影（顶部和左侧）
+    HPEN shadowPen = CreatePen(PS_SOLID, 1, RGB(240, 240, 240));
+    oldPen = (HPEN)SelectObject(hdc, shadowPen);
+    MoveToEx(hdc, rc.left + 4, rc.top + 1, NULL);
+    LineTo(hdc, rc.right - 4, rc.top + 1);
+    MoveToEx(hdc, rc.left + 1, rc.top + 4, NULL);
+    LineTo(hdc, rc.left + 1, rc.bottom - 4);
+    SelectObject(hdc, oldPen);
+    DeleteObject(shadowPen);
+
+    // 内容区域（缩进以避免绘制到边框上）
+    RECT contentRect = { rc.left + 4, rc.top + 4, rc.right - 4, rc.bottom - 4 };
+
+    if (hasNotes && !isProcessing) {
+        // 绘制乐谱
+        SheetRenderer::Draw(hdc, contentRect, chords, noteGroups);
+    }
+    else if (!hasNotes && !isProcessing) {
+        // 显示提示文字
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(160, 160, 160));
+        HFONT oldFont = (HFONT)SelectObject(hdc, hFont);
+        DrawTextW(hdc, L"请选择或拖拽音频文件（WAV / MP3）", -1, &contentRect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(hdc, oldFont);
+    }
+    else if (isProcessing) {
+        // 显示处理中提示
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(100, 100, 100));
+        HFONT oldFont = (HFONT)SelectObject(hdc, hFont);
+        
+        wchar_t progressText[64];
+        swprintf_s(progressText, L"正在解析音频... %d%%", parseProgress);
+        DrawTextW(hdc, progressText, -1, &contentRect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(hdc, oldFont);
+    }
+}
+
+// 绘制现代状态栏
+void MainWindow::DrawModernStatusBar(HDC hdc, const RECT& rc) {
+    // 背景
+    HBRUSH bgBrush = CreateSolidBrush(RGB(248, 248, 248));
+    FillRect(hdc, &rc, bgBrush);
+    DeleteObject(bgBrush);
+    
+    // 顶部分隔线
+    HPEN linePen = CreatePen(PS_SOLID, 1, RGB(230, 230, 230));
+    HPEN oldPen = (HPEN)SelectObject(hdc, linePen);
+    MoveToEx(hdc, rc.left, rc.top, NULL);
+    LineTo(hdc, rc.right, rc.top);
+    SelectObject(hdc, oldPen);
+    DeleteObject(linePen);
+
+    SetBkMode(hdc, TRANSPARENT);
+    HFONT oldFont = (HFONT)SelectObject(hdc, hFont);
+    
+    int x = rc.left + 10;
+    int centerY = (rc.top + rc.bottom) / 2;
+    
+    // 状态图标和文字
+    if (isProcessing) {
+        SetTextColor(hdc, RGB(0, 120, 212));  // 蓝色
+        TextOutW(hdc, x, centerY - 8, L"⏳ 解析中...", 7);
+        x += 90;
+    } else if (hasNotes) {
+        SetTextColor(hdc, RGB(16, 124, 16));  // 绿色
+        TextOutW(hdc, x, centerY - 8, L"✓ 就绪", 4);
+        x += 60;
+    } else {
+        SetTextColor(hdc, RGB(100, 100, 100));
+        TextOutW(hdc, x, centerY - 8, L"○ 等待", 4);
+        x += 60;
+    }
+    
+    // 分隔符
+    SetTextColor(hdc, RGB(200, 200, 200));
+    TextOutW(hdc, x, centerY - 8, L"|", 1);
+    x += 15;
+    
+    // 格式信息
+    SetTextColor(hdc, RGB(100, 100, 100));
+    if (!audioFormat.empty()) {
+        TextOutW(hdc, x, centerY - 8, audioFormat.c_str(), (int)audioFormat.length());
+        x += 60;
+    } else {
+        TextOutW(hdc, x, centerY - 8, L"WAV / MP3", 9);
+        x += 80;
+    }
+    
+    // 分隔符
+    SetTextColor(hdc, RGB(200, 200, 200));
+    TextOutW(hdc, x, centerY - 8, L"|", 1);
+    x += 15;
+
+    // 和弦/音符组统计
+    SetTextColor(hdc, RGB(100, 100, 100));
+    if (hasNotes) {
+        wchar_t stats[64];
+        swprintf_s(stats, L"和弦: %zu  音符组: %zu", chords.size(), noteGroups.size());
+        TextOutW(hdc, x, centerY - 8, stats, (int)wcslen(stats));
+        x += 180;
+    }
+    
+    // 进度条（如果正在处理）
+    if (isProcessing && parseProgress > 0) {
+        // 分隔符
+        SetTextColor(hdc, RGB(200, 200, 200));
+        TextOutW(hdc, x, centerY - 8, L"|", 1);
+        x += 15;
+        
+        // 进度条背景
+        RECT progressBg = { x, centerY - 4, x + 100, centerY + 4 };
+        HBRUSH pbgBrush = CreateSolidBrush(RGB(230, 230, 230));
+        FillRect(hdc, &progressBg, pbgBrush);
+        DeleteObject(pbgBrush);
+        
+        // 进度条前景
+        RECT progressFg = { x, centerY - 4, x + parseProgress, centerY + 4 };
+        HBRUSH pfgBrush = CreateSolidBrush(RGB(0, 120, 212));
+        FillRect(hdc, &progressFg, pfgBrush);
+        DeleteObject(pfgBrush);
+    }
+    
+    SelectObject(hdc, oldFont);
 }

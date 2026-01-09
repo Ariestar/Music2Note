@@ -9,7 +9,20 @@ enum ControlID {
     ID_BTN_SELECT_AUDIO = 1001,  // 选择音频按钮
     ID_SHEET_AREA = 1002,        // 乐谱显示区域
     ID_BTN_SAVE = 1003,          // 保存按钮
-    ID_STATUS_TEXT = 1004        // 状态文本
+    ID_STATUS_TEXT = 1004,       // 状态文本
+    ID_STATUSBAR = 1005,         // 状态栏区域
+    ID_TITLEBAR = 1006,          // 标题栏区域
+    ID_BTN_MINIMIZE = 1007,      // 最小化按钮
+    ID_BTN_MAXIMIZE = 1008,      // 最大化按钮
+    ID_BTN_CLOSE = 1009          // 关闭按钮
+};
+
+// 按钮状态
+enum class ButtonState {
+    Normal,
+    Hover,
+    Pressed,
+    Disabled
 };
 
 // 自定义消息常量
@@ -66,15 +79,33 @@ private:
     // 窗口/控件尺寸常量
     const int WINDOW_WIDTH = 1200;
     const int WINDOW_HEIGHT = 800;
-    const int SHEET_WIDTH = 1000;
-    const int SHEET_HEIGHT = 600;
+    const int SHEET_WIDTH = 1140;
+    const int SHEET_HEIGHT = 620;
+    const int TITLEBAR_HEIGHT = 40;  // 自定义标题栏高度
+    const int CONTENT_PADDING = 20;  // 内容区边距
+
+    // 自定义绘制
+    void DrawRoundedButton(HDC hdc, const RECT& rc, const wchar_t* text, 
+                           ButtonState state, bool hasIcon = false);
+    void DrawModernStatusBar(HDC hdc, const RECT& rc);
+    void DrawSheetArea(HDC hdc, const RECT& rc);
 
     // 成员变量
     HINSTANCE hInst = nullptr;
     HWND hwnd = nullptr;
+    HFONT hFont = nullptr;           // 现代字体
+    HFONT hIconFont = nullptr;       // 图标字体
     std::vector<Chords> chords;
     std::vector<NoteGroup> noteGroups;
     std::wstring currentFilePath;
     std::atomic<bool> isProcessing = false;  // 标记是否在处理音频
     bool hasNotes = false;                   // 是否检测到音符
+    int parseProgress = 0;                   // 解析进度 0-100
+    
+    // 按钮悬停状态跟踪
+    HWND hoveredButton = nullptr;
+
+    // 音频信息（用于状态栏显示）
+    std::wstring audioFormat;
+    float audioDuration = 0.0f;
 };

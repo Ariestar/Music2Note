@@ -11,6 +11,7 @@ add_executable(WindowsMusicToNote WIN32
   AudioParser.cpp
   NoteDetector.cpp
   SheetRenderer.cpp
+  app.rc  # 资源文件（包含 manifest）
 )
 
 target_include_directories(WindowsMusicToNote PRIVATE 
@@ -37,5 +38,6 @@ target_link_libraries(WindowsMusicToNote PRIVATE
   user32
   gdi32
   comdlg32
+  comctl32  # 现代控件样式
 )
 

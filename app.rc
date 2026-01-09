@@ -1,0 +1,5 @@
+// Windows 资源文件
+#include <windows.h>
+
+// 嵌入 manifest 以启用视觉样式
+1 RT_MANIFEST "app.manifest"
