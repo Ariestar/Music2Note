@@ -4,6 +4,9 @@
 #include <string>
 #include <atomic>  // isProcessing 跨线程安全
 
+// 前向声明
+struct KeySignature;
+
 // 控件ID常量
 enum ControlID {
     ID_BTN_SELECT_AUDIO = 1001,  // 选择音频按钮
@@ -14,7 +17,9 @@ enum ControlID {
     ID_TITLEBAR = 1006,          // 标题栏区域
     ID_BTN_MINIMIZE = 1007,      // 最小化按钮
     ID_BTN_MAXIMIZE = 1008,      // 最大化按钮
-    ID_BTN_CLOSE = 1009          // 关闭按钮
+    ID_BTN_CLOSE = 1009,         // 关闭按钮
+    ID_ZOOM_SLIDER = 1010,       // 缩放滑块
+    ID_ZOOM_LABEL = 1011         // 缩放标签
 };
 
 // 按钮状态
@@ -24,6 +29,9 @@ enum class ButtonState {
     Pressed,
     Disabled
 };
+
+// 图片导出格式
+enum class ImageFormat { BMP, PNG, JPG };
 
 // 自定义消息常量
 enum CustomMessage {
@@ -62,6 +70,7 @@ public:
 
 private:
     bool SaveDCToBMP(HDC hdc, const RECT& rect, const std::wstring& filePath);
+    bool SaveSheetToImage(const std::wstring& filePath, ImageFormat format);
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam); // 静态窗口过程
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);          // 实例消息处理
 
@@ -108,4 +117,17 @@ private:
     // 音频信息（用于状态栏显示）
     std::wstring audioFormat;
     float audioDuration = 0.0f;
+    int detectedBPM = 0;
+    std::wstring detectedKeyName;
+
+    // 滚动相关
+    int scrollY = 0;                 // 当前滚动位置
+    int contentHeight = 0;           // 内容总高度
+    void UpdateScrollBar();          // 更新滚动条
+    void OnScroll(int action, int pos);  // 处理滚动消息
+
+    // 缩放相关 (50% - 200%)
+    float zoomScale = 1.0f;          // 当前缩放比例
+    void OnZoomChanged(int pos);     // 处理缩放滑块变化
+    void UpdateZoomLabel();          // 更新缩放标签显示
 };

@@ -11,7 +11,14 @@
 
 // minimp3 实现
 #define MINIMP3_IMPLEMENTATION
-#include "minimp3_ex.h"
+#include "third_party/minimp3_ex.h"
+
+// dr_flac 实现
+#define DR_FLAC_IMPLEMENTATION
+#include "third_party/dr_flac.h"
+
+// stb_vorbis - 直接包含 .c 文件作为头文件使用
+#include "third_party/stb_vorbis.c"
 
 // Convert wide string to UTF-8 for std::ifstream paths
 std::string AudioParser::WideToUTF8(const std::wstring& wstr) {
@@ -299,6 +306,98 @@ bool AudioParser::LoadMp3(const std::wstring& filePath,
     return true;
 }
 
+// FLAC 加载
+bool AudioParser::LoadFlac(const std::wstring& filePath,
+                           std::vector<int16_t>& pcmData,
+                           AudioInfo& info) {
+    pcmData.clear();
+    
+    std::string path = WideToUTF8(filePath);
+    
+    unsigned int channels = 0;
+    unsigned int sampleRate = 0;
+    drflac_uint64 totalPCMFrameCount = 0;
+    
+    // dr_flac 返回 interleaved 32-bit signed samples
+    drflac_int32* pSampleData = drflac_open_file_and_read_pcm_frames_s32(
+        path.c_str(), &channels, &sampleRate, &totalPCMFrameCount, nullptr);
+    
+    if (!pSampleData || totalPCMFrameCount == 0) {
+        std::cerr << "Failed to decode FLAC file: " << path << std::endl;
+        if (pSampleData) drflac_free(pSampleData, nullptr);
+        return false;
+    }
+    
+    // 转换为 16-bit
+    size_t totalSamples = static_cast<size_t>(totalPCMFrameCount * channels);
+    pcmData.resize(totalSamples);
+    for (size_t i = 0; i < totalSamples; ++i) {
+        // 32-bit to 16-bit: 右移 16 位
+        int32_t sample = pSampleData[i] >> 16;
+        pcmData[i] = static_cast<int16_t>(std::clamp(sample, -32768, 32767));
+    }
+    
+    drflac_free(pSampleData, nullptr);
+    
+    // 填充音频信息
+    info.sampleRate = sampleRate;
+    info.channels = static_cast<uint16_t>(channels);
+    info.bitsPerSample = 16;
+    info.format = AudioFormat::FLAC;
+    info.duration = static_cast<float>(totalPCMFrameCount) / sampleRate;
+    
+    // 转换为单声道
+    if (info.channels > 1) {
+        ConvertToMono(pcmData, info.channels);
+        info.channels = 1;
+    }
+    
+    return true;
+}
+
+// OGG 加载
+bool AudioParser::LoadOgg(const std::wstring& filePath,
+                          std::vector<int16_t>& pcmData,
+                          AudioInfo& info) {
+    pcmData.clear();
+    
+    std::string path = WideToUTF8(filePath);
+    
+    int channels = 0;
+    int sampleRate = 0;
+    short* output = nullptr;
+    
+    // stb_vorbis 直接解码为 interleaved 16-bit signed samples
+    int samples = stb_vorbis_decode_filename(path.c_str(), &channels, &sampleRate, &output);
+    
+    if (samples <= 0 || !output) {
+        std::cerr << "Failed to decode OGG file: " << path << std::endl;
+        if (output) free(output);
+        return false;
+    }
+    
+    // 复制 PCM 数据
+    size_t totalSamples = static_cast<size_t>(samples * channels);
+    pcmData.assign(output, output + totalSamples);
+    
+    free(output);
+    
+    // 填充音频信息
+    info.sampleRate = static_cast<uint32_t>(sampleRate);
+    info.channels = static_cast<uint16_t>(channels);
+    info.bitsPerSample = 16;
+    info.format = AudioFormat::OGG;
+    info.duration = static_cast<float>(samples) / sampleRate;
+    
+    // 转换为单声道
+    if (info.channels > 1) {
+        ConvertToMono(pcmData, info.channels);
+        info.channels = 1;
+    }
+    
+    return true;
+}
+
 // 统一加载接口
 bool AudioParser::LoadAudio(const std::wstring& filePath,
                             std::vector<int16_t>& pcmData,
@@ -311,10 +410,9 @@ bool AudioParser::LoadAudio(const std::wstring& filePath,
         if (!LoadWav(filePath, pcmData, header)) {
             return false;
         }
-        // 填充 AudioInfo
         info.sampleRate = header.sampleRate;
-        info.channels = 1; // LoadWav 已经转换为单声道
-        info.bitsPerSample = 16; // 已转换为 16-bit
+        info.channels = 1;
+        info.bitsPerSample = 16;
         info.format = AudioFormat::WAV;
         info.duration = GetDuration(header);
         return true;
@@ -324,9 +422,10 @@ bool AudioParser::LoadAudio(const std::wstring& filePath,
         return LoadMp3(filePath, pcmData, info);
     
     case AudioFormat::FLAC:
+        return LoadFlac(filePath, pcmData, info);
+    
     case AudioFormat::OGG:
-        std::cerr << "Format not yet supported\n";
-        return false;
+        return LoadOgg(filePath, pcmData, info);
     
     default:
         std::cerr << "Unknown audio format\n";

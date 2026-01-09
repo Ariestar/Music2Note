@@ -2,15 +2,26 @@
 #include <vector>
 #include <cstdint>
 #include <complex>
+#include <string>
 #include "MainWindow.h"
 
 // FFT 复数类型定义
 typedef std::complex<double> Complex;
 
+// 调号信息
+struct KeySignature {
+    int fifths = 0;         // -7 到 +7，负数表示降号数量，正数表示升号数量
+    bool isMinor = false;   // true=小调，false=大调
+    std::wstring name;      // 调名，如 "C Major", "A Minor"
+};
+
 class NoteDetector {
 public:
     // 检测和弦序列
     static std::vector<Chords> DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate);
+
+    // 检测调号（基于 Krumhansl-Schmuckler 算法）
+    static KeySignature DetectKey(const std::vector<Chords>& chords);
 
     // 检测 BPM（节拍速度）
     static int DetectBPM(const std::vector<int16_t>& pcmData, uint32_t sampleRate);

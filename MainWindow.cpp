@@ -12,6 +12,10 @@
 #include <shellapi.h>      // 拖拽文件支持
 #include <commctrl.h>      // 现代控件
 
+// stb_image_write 用于 PNG/JPEG 导出
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "third_party/stb_image_write.h"
+
 #pragma comment(lib, "comctl32.lib")
 
 // 全局静态变量：窗口类的指针
@@ -111,6 +115,16 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         // 自定义消息：处理音频解析完成后的刷新
     case WM_AUDIO_PARSED: {
         parseProgress = 100;
+        
+        // 归一化音高范围（避免超出五线谱太多）
+        chords = SheetRenderer::NormalizePitchRange(chords);
+        
+        // 计算内容总高度并更新滚动条
+        RECT sheetRect = { 0, 0, SHEET_WIDTH, SHEET_HEIGHT };
+        contentHeight = SheetRenderer::CalculateContentHeight(sheetRect, chords, zoomScale);
+        scrollY = 0;  // 重置滚动位置
+        UpdateScrollBar();
+        
         // 刷新乐谱区域和状态栏
         InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
         InvalidateRect(GetDlgItem(hwnd, ID_STATUSBAR), NULL, FALSE);
@@ -183,9 +197,24 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             CONTENT_PADDING + 155, yOffset, 140, 36,
             hwnd, (HMENU)ID_BTN_SAVE, hInst, NULL);
 
-        // 3. 乐谱区域
+        // 3. 缩放标签
+        CreateWindowExW(0, L"STATIC", L"🔍 100%",
+            WS_CHILD | WS_VISIBLE | SS_CENTER,
+            CONTENT_PADDING + 320, yOffset + 6, 70, 24,
+            hwnd, (HMENU)ID_ZOOM_LABEL, hInst, NULL);
+
+        // 4. 缩放滑块 (50% - 200%)
+        HWND hSlider = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
+            WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS,
+            CONTENT_PADDING + 390, yOffset + 8, 150, 20,
+            hwnd, (HMENU)ID_ZOOM_SLIDER, hInst, NULL);
+        SendMessageW(hSlider, TBM_SETRANGE, TRUE, MAKELPARAM(50, 200));  // 50% - 200%
+        SendMessageW(hSlider, TBM_SETPOS, TRUE, 100);  // 默认 100%
+        SendMessageW(hSlider, TBM_SETPAGESIZE, 0, 10); // 翻页步进 10%
+
+        // 5. 乐谱区域（带垂直滚动条）
         CreateWindowExW(0, L"STATIC", L"",
-            WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
+            WS_CHILD | WS_VISIBLE | SS_OWNERDRAW | WS_VSCROLL,
             CONTENT_PADDING, yOffset + 50, SHEET_WIDTH, SHEET_HEIGHT,
             hwnd, (HMENU)ID_SHEET_AREA, hInst, NULL);
 
@@ -439,9 +468,49 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
+    // 垂直滚动条消息
+    case WM_VSCROLL: {
+        HWND sheetCtrl = GetDlgItem(hwnd, ID_SHEET_AREA);
+        if ((HWND)lParam == sheetCtrl || lParam == 0) {
+            int action = LOWORD(wParam);
+            int pos = HIWORD(wParam);
+            OnScroll(action, pos);
+        }
+        return 0;
+    }
+
+    // 水平滑块消息（缩放）
+    case WM_HSCROLL: {
+        HWND slider = GetDlgItem(hwnd, ID_ZOOM_SLIDER);
+        if ((HWND)lParam == slider) {
+            int pos = (int)SendMessageW(slider, TBM_GETPOS, 0, 0);
+            OnZoomChanged(pos);
+        }
+        return 0;
+    }
+
+    // 鼠标滚轮消息
+    case WM_MOUSEWHEEL: {
+        int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+        int scrollAmount = delta > 0 ? -40 : 40;  // 向上滚动为负，向下为正
+        scrollY = std::max(0, std::min(scrollY + scrollAmount, contentHeight - SHEET_HEIGHT));
+        UpdateScrollBar();
+        InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
+        return 0;
+    }
+
     // 窗口销毁消息
     case WM_DESTROY: {
-        PostQuitMessage(0); // 退出消息循环
+        // 释放字体资源
+        if (hFont) {
+            DeleteObject(hFont);
+            hFont = nullptr;
+        }
+        if (hIconFont) {
+            DeleteObject(hIconFont);
+            hIconFont = nullptr;
+        }
+        PostQuitMessage(0);
         return 0;
     }
 
@@ -520,7 +589,7 @@ void MainWindow::OnSelectAudio() {
     ofn.hwndOwner = hwnd;
     ofn.lpstrFile = filePath;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = L"音频文件 (*.wav;*.mp3)\0*.wav;*.mp3\0WAV文件 (*.wav)\0*.wav\0MP3文件 (*.mp3)\0*.mp3\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"音频文件 (*.wav;*.mp3;*.flac;*.ogg)\0*.wav;*.mp3;*.flac;*.ogg\0WAV文件 (*.wav)\0*.wav\0MP3文件 (*.mp3)\0*.mp3\0FLAC文件 (*.flac)\0*.flac\0OGG文件 (*.ogg)\0*.ogg\0所有文件 (*.*)\0*.*\0";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_READONLY;
 
     if (!GetOpenFileNameW(&ofn)) {
@@ -557,8 +626,8 @@ void MainWindow::OnDropFiles(HDROP hDrop) {
         std::wstring ext = path.substr(dotPos);
         // 转换为小写比较
         for (auto& c : ext) c = towlower(c);
-        if (ext != L".wav" && ext != L".mp3") {
-            ShowError(L"只支持 WAV 和 MP3 格式的音频文件");
+        if (ext != L".wav" && ext != L".mp3" && ext != L".flac" && ext != L".ogg") {
+            ShowError(L"只支持 WAV、MP3、FLAC、OGG 格式的音频文件");
             return;
         }
     }
@@ -605,18 +674,27 @@ std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
 
     // 1. 解析音频文件（自动检测格式）
     if (!AudioParser::LoadAudio(filePath, pcmData, info)) {
-        // 发送错误信息
         PostMessageW(hwnd, WM_SHOW_ERROR, 0,
-            (LPARAM)L"无法读取音频文件\n确保文件是有效的 WAV 或 MP3 格式");
+            (LPARAM)L"无法读取音频文件\n支持格式: WAV / MP3 / FLAC / OGG");
         return {};
     }
 
-    // 2. 保存音频信息（用于状态栏显示）
-    audioFormat = (info.format == AudioFormat::MP3) ? L"MP3" : L"WAV";
+    // 2. 保存音频格式信息
+    static const wchar_t* FORMAT_NAMES[] = { L"Unknown", L"WAV", L"MP3", L"FLAC", L"OGG" };
+    audioFormat = FORMAT_NAMES[static_cast<int>(info.format)];
     audioDuration = info.duration;
 
-    // 3. 检测和弦信息
-    return NoteDetector::DetectChords(pcmData, info.sampleRate);
+    // 3. 检测 BPM
+    detectedBPM = NoteDetector::DetectBPM(pcmData, info.sampleRate);
+
+    // 4. 检测和弦
+    auto detectedChords = NoteDetector::DetectChords(pcmData, info.sampleRate);
+
+    // 5. 检测调号
+    KeySignature key = NoteDetector::DetectKey(detectedChords);
+    detectedKeyName = key.name;
+
+    return detectedChords;
 }
 
 // 检测音符组的函数：根据和弦信息推导音符的五线谱位置
@@ -719,75 +797,118 @@ void MainWindow::DetectNoteGroups() {
     OutputDebugStringW(debugMsg);
 }
 
-// 将设备上下文中的内容保存为BMP文件
-bool MainWindow::SaveDCToBMP(HDC hdc, const RECT& rect, const std::wstring& filePath) {
-    // 1. 验证尺寸
-    int width = rect.right - rect.left;
-    int height = rect.bottom - rect.top;
-    if (width <= 0 || height <= 0) {
-        return false;
-    }
+// 将乐谱保存为图片
+bool MainWindow::SaveSheetToImage(const std::wstring& filePath, ImageFormat format) {
+    HWND sheetCtrl = GetDlgItem(this->hwnd, ID_SHEET_AREA);
+    RECT sheetRect;
+    GetClientRect(sheetCtrl, &sheetRect);
+    
+    int width = sheetRect.right - sheetRect.left;
+    int height = sheetRect.bottom - sheetRect.top;
+    if (width <= 0 || height <= 0) return false;
 
-    DWORD rowBytes = ((width * 24 + 31) / 32) * 4;
-    DWORD bufferSize = rowBytes * height;
-
-    // 2. 初始化BMP信息头
+    // 创建 32-bit BGRA DIB（方便转换为 RGBA）
     BITMAPINFO bmpInfo = { 0 };
     bmpInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmpInfo.bmiHeader.biWidth = width;
-    bmpInfo.bmiHeader.biHeight = -height; // 负数表示图像从上到下（BMP标准）
+    bmpInfo.bmiHeader.biHeight = -height;
     bmpInfo.bmiHeader.biPlanes = 1;
-    bmpInfo.bmiHeader.biBitCount = 24;    // 24位真彩色
-    bmpInfo.bmiHeader.biCompression = BI_RGB; // 无压缩
+    bmpInfo.bmiHeader.biBitCount = 32;
+    bmpInfo.bmiHeader.biCompression = BI_RGB;
 
-    // 3. 创建DIB Section
     void* pBits = nullptr;
-    HDC compatibleDC = CreateCompatibleDC(hdc);
-    HBITMAP bmp = CreateDIBSection(
-        hdc, &bmpInfo, DIB_RGB_COLORS,
-        &pBits, NULL, 0
-    );
-    if (!bmp || !pBits) {
-        if (compatibleDC) DeleteDC(compatibleDC);
-        if (bmp) DeleteObject(bmp);
+    HDC screenDC = GetDC(sheetCtrl);
+    HDC memDC = CreateCompatibleDC(screenDC);
+    HBITMAP hBmp = CreateDIBSection(screenDC, &bmpInfo, DIB_RGB_COLORS, &pBits, NULL, 0);
+    
+    if (!hBmp || !pBits) {
+        if (memDC) DeleteDC(memDC);
+        if (hBmp) DeleteObject(hBmp);
+        ReleaseDC(sheetCtrl, screenDC);
         return false;
     }
-    HBITMAP oldBmp = reinterpret_cast<HBITMAP>(SelectObject(compatibleDC, bmp));
-
+    
+    HBITMAP oldBmp = (HBITMAP)SelectObject(memDC, hBmp);
+    
+    // 填充白色背景
     RECT drawRect = { 0, 0, width, height };
     HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
-    FillRect(compatibleDC, &drawRect, whiteBrush); // 填充DC背景
+    FillRect(memDC, &drawRect, whiteBrush);
     DeleteObject(whiteBrush);
-
-    // 5. 调用绘制逻辑
-    SheetRenderer::Draw(compatibleDC, drawRect, this->chords, this->noteGroups);
-
-    // 6. 写入BMP文件
-    std::ofstream bmpFile(filePath.c_str(), std::ios::binary);
-    if (!bmpFile.is_open()) {
-        SelectObject(compatibleDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(compatibleDC);
-        return false;
+    
+    // 绘制乐谱
+    SheetRenderer::Draw(memDC, drawRect, this->chords, this->noteGroups);
+    GdiFlush();
+    
+    bool success = false;
+    std::string utf8Path = AudioParser::WideToUTF8(filePath);
+    
+    if (format == ImageFormat::PNG || format == ImageFormat::JPG) {
+        // BGRA → RGB 转换
+        std::vector<unsigned char> rgb(width * height * 3);
+        unsigned char* src = (unsigned char*)pBits;
+        for (int i = 0; i < width * height; ++i) {
+            rgb[i * 3 + 0] = src[i * 4 + 2]; // R
+            rgb[i * 3 + 1] = src[i * 4 + 1]; // G
+            rgb[i * 3 + 2] = src[i * 4 + 0]; // B
+        }
+        
+        if (format == ImageFormat::PNG) {
+            success = stbi_write_png(utf8Path.c_str(), width, height, 3, rgb.data(), width * 3) != 0;
+        } else {
+            success = stbi_write_jpg(utf8Path.c_str(), width, height, 3, rgb.data(), 95) != 0;
+        }
+    } else {
+        // BMP 保存（使用原 24-bit 逻辑）
+        DWORD rowBytes = ((width * 24 + 31) / 32) * 4;
+        DWORD bufferSize = rowBytes * height;
+        
+        // 转换为 24-bit BGR
+        std::vector<unsigned char> bgr24(bufferSize);
+        unsigned char* src = (unsigned char*)pBits;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                int srcIdx = (y * width + x) * 4;
+                int dstIdx = y * rowBytes + x * 3;
+                bgr24[dstIdx + 0] = src[srcIdx + 0]; // B
+                bgr24[dstIdx + 1] = src[srcIdx + 1]; // G
+                bgr24[dstIdx + 2] = src[srcIdx + 2]; // R
+            }
+        }
+        
+        std::ofstream bmpFile(filePath.c_str(), std::ios::binary);
+        if (bmpFile.is_open()) {
+            BITMAPFILEHEADER fileHeader = { 0 };
+            fileHeader.bfType = 0x4D42;
+            fileHeader.bfSize = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) + bufferSize;
+            fileHeader.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+            
+            BITMAPINFOHEADER infoHeader = { 0 };
+            infoHeader.biSize = sizeof(BITMAPINFOHEADER);
+            infoHeader.biWidth = width;
+            infoHeader.biHeight = -height;
+            infoHeader.biPlanes = 1;
+            infoHeader.biBitCount = 24;
+            infoHeader.biCompression = BI_RGB;
+            
+            bmpFile.write((const char*)&fileHeader, sizeof(fileHeader));
+            bmpFile.write((const char*)&infoHeader, sizeof(infoHeader));
+            bmpFile.write((const char*)bgr24.data(), bufferSize);
+            success = bmpFile.good();
+        }
     }
+    
+    SelectObject(memDC, oldBmp);
+    DeleteObject(hBmp);
+    DeleteDC(memDC);
+    ReleaseDC(sheetCtrl, screenDC);
+    return success;
+}
 
-    // BMP文件头
-    BITMAPFILEHEADER fileHeader = { 0 };
-    fileHeader.bfType = 0x4D42; // "BM"标识
-    fileHeader.bfSize = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) + bufferSize;
-    fileHeader.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-
-    // 写入文件头、信息头和像素数据
-    bmpFile.write(reinterpret_cast<const char*>(&fileHeader), sizeof(fileHeader));
-    bmpFile.write(reinterpret_cast<const char*>(&bmpInfo.bmiHeader), sizeof(bmpInfo.bmiHeader));
-    bmpFile.write(reinterpret_cast<const char*>(pBits), bufferSize);
-    bmpFile.close();
-
-    // 7. 释放GDI资源
-    SelectObject(compatibleDC, oldBmp);
-    DeleteObject(bmp);
-    DeleteDC(compatibleDC);
-    return true;
+// 旧接口保持兼容
+bool MainWindow::SaveDCToBMP(HDC hdc, const RECT& rect, const std::wstring& filePath) {
+    (void)hdc; (void)rect;
+    return SaveSheetToImage(filePath, ImageFormat::BMP);
 }
 
 void MainWindow::OnSaveSheet() {
@@ -796,38 +917,116 @@ void MainWindow::OnSaveSheet() {
         return;
     }
 
-    // 1. 打开保存对话框
+    // 1. 打开保存对话框（支持 PNG/JPEG/BMP）
     OPENFILENAMEW saveDialog = { sizeof(OPENFILENAMEW) };
     wchar_t savePath[MAX_PATH] = L"";
     saveDialog.hwndOwner = this->hwnd;
     saveDialog.lpstrFile = savePath;
     saveDialog.nMaxFile = MAX_PATH;
-    saveDialog.lpstrFilter = L"位图文件 (*.bmp)\0*.bmp\0";
+    saveDialog.lpstrFilter = L"PNG 图片 (*.png)\0*.png\0JPEG 图片 (*.jpg)\0*.jpg\0位图文件 (*.bmp)\0*.bmp\0";
+    saveDialog.nFilterIndex = 1; // 默认 PNG
     saveDialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    saveDialog.lpstrDefExt = L"bmp";
+    saveDialog.lpstrDefExt = L"png";
 
     if (!GetSaveFileNameW(&saveDialog)) {
-        return; // 用户取消保存
+        return;
     }
 
-    // 2. 获取乐谱显示控件的DC并绘制
-    HWND sheetCtrl = GetDlgItem(this->hwnd, ID_SHEET_AREA);
-    RECT sheetRect;
-    GetClientRect(sheetCtrl, &sheetRect);
-    HDC sheetDC = GetDC(sheetCtrl);
+    // 2. 根据选择的过滤器确定格式
+    ImageFormat format;
+    switch (saveDialog.nFilterIndex) {
+    case 1: format = ImageFormat::PNG; break;
+    case 2: format = ImageFormat::JPG; break;
+    case 3: format = ImageFormat::BMP; break;
+    default: format = ImageFormat::PNG; break;
+    }
 
-    // 3. 调用成员函数保存BMP
-    bool saveSuccess = this->SaveDCToBMP(sheetDC, sheetRect, saveDialog.lpstrFile);
-    ReleaseDC(sheetCtrl, sheetDC);
+    // 3. 保存图片
+    bool saveSuccess = SaveSheetToImage(saveDialog.lpstrFile, format);
 
-    // 4. 显示结果
     if (saveSuccess) {
         std::wstring successTip = L"乐谱已保存到：" + std::wstring(saveDialog.lpstrFile);
         ShowInfo(successTip.c_str());
-    }
-    else {
+    } else {
         ShowError(L"保存失败，请检查文件路径是否可写");
     }
+}
+
+// 更新滚动条状态
+void MainWindow::UpdateScrollBar() {
+    HWND sheetCtrl = GetDlgItem(hwnd, ID_SHEET_AREA);
+    if (!sheetCtrl) return;
+
+    SCROLLINFO si = { sizeof(SCROLLINFO) };
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = 0;
+    si.nMax = contentHeight;
+    si.nPage = SHEET_HEIGHT;
+    si.nPos = scrollY;
+    SetScrollInfo(sheetCtrl, SB_VERT, &si, TRUE);
+}
+
+// 处理滚动消息
+void MainWindow::OnScroll(int action, int pos) {
+    HWND sheetCtrl = GetDlgItem(hwnd, ID_SHEET_AREA);
+    
+    SCROLLINFO si = { sizeof(SCROLLINFO) };
+    si.fMask = SIF_ALL;
+    GetScrollInfo(sheetCtrl, SB_VERT, &si);
+
+    int oldPos = scrollY;
+
+    switch (action) {
+    case SB_LINEUP:
+        scrollY -= 30;
+        break;
+    case SB_LINEDOWN:
+        scrollY += 30;
+        break;
+    case SB_PAGEUP:
+        scrollY -= SHEET_HEIGHT;
+        break;
+    case SB_PAGEDOWN:
+        scrollY += SHEET_HEIGHT;
+        break;
+    case SB_THUMBTRACK:
+    case SB_THUMBPOSITION:
+        // 使用 SCROLLINFO 获取真实位置（避免大值被截断）
+        scrollY = si.nTrackPos;
+        break;
+    }
+
+    // 限制滚动范围
+    scrollY = std::max(0, std::min(scrollY, std::max(0, contentHeight - SHEET_HEIGHT)));
+
+    if (scrollY != oldPos) {
+        UpdateScrollBar();
+        InvalidateRect(sheetCtrl, NULL, TRUE);
+    }
+}
+
+// 处理缩放滑块变化
+void MainWindow::OnZoomChanged(int pos) {
+    zoomScale = pos / 100.0f;
+    UpdateZoomLabel();
+    
+    // 重新计算内容高度
+    RECT sheetRect = { 0, 0, SHEET_WIDTH, SHEET_HEIGHT };
+    contentHeight = SheetRenderer::CalculateContentHeight(sheetRect, chords, zoomScale);
+    
+    // 重置滚动位置，更新滚动条
+    scrollY = 0;
+    UpdateScrollBar();
+    
+    // 刷新乐谱区域
+    InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
+}
+
+// 更新缩放标签
+void MainWindow::UpdateZoomLabel() {
+    wchar_t label[32];
+    swprintf_s(label, L"🔍 %d%%", (int)(zoomScale * 100));
+    SetWindowTextW(GetDlgItem(hwnd, ID_ZOOM_LABEL), label);
 }
 
 // 显示错误信息的函数
@@ -928,15 +1127,15 @@ void MainWindow::DrawSheetArea(HDC hdc, const RECT& rc) {
     RECT contentRect = { rc.left + 4, rc.top + 4, rc.right - 4, rc.bottom - 4 };
 
     if (hasNotes && !isProcessing) {
-        // 绘制乐谱
-        SheetRenderer::Draw(hdc, contentRect, chords, noteGroups);
+        // 绘制乐谱（传递滚动偏移和缩放）
+        SheetRenderer::Draw(hdc, contentRect, chords, noteGroups, scrollY, zoomScale);
     }
     else if (!hasNotes && !isProcessing) {
         // 显示提示文字
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(160, 160, 160));
         HFONT oldFont = (HFONT)SelectObject(hdc, hFont);
-        DrawTextW(hdc, L"请选择或拖拽音频文件（WAV / MP3）", -1, &contentRect,
+        DrawTextW(hdc, L"请选择或拖拽音频文件（WAV / MP3 / FLAC / OGG）", -1, &contentRect,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         SelectObject(hdc, oldFont);
     }
@@ -1001,7 +1200,7 @@ void MainWindow::DrawModernStatusBar(HDC hdc, const RECT& rc) {
         TextOutW(hdc, x, centerY - 8, audioFormat.c_str(), (int)audioFormat.length());
         x += 60;
     } else {
-        TextOutW(hdc, x, centerY - 8, L"WAV / MP3", 9);
+        TextOutW(hdc, x, centerY - 8, L"WAV / MP3 / FLAC / OGG", 21);
         x += 80;
     }
     
@@ -1010,13 +1209,18 @@ void MainWindow::DrawModernStatusBar(HDC hdc, const RECT& rc) {
     TextOutW(hdc, x, centerY - 8, L"|", 1);
     x += 15;
 
-    // 和弦/音符组统计
+    // 和弦/音符组统计 + BPM + 调号
     SetTextColor(hdc, RGB(100, 100, 100));
     if (hasNotes) {
-        wchar_t stats[64];
-        swprintf_s(stats, L"和弦: %zu  音符组: %zu", chords.size(), noteGroups.size());
+        wchar_t stats[128];
+        if (detectedBPM > 0 && !detectedKeyName.empty()) {
+            swprintf_s(stats, L"和弦: %zu | BPM: %d | %s", 
+                chords.size(), detectedBPM, detectedKeyName.c_str());
+        } else {
+            swprintf_s(stats, L"和弦: %zu  音符组: %zu", chords.size(), noteGroups.size());
+        }
         TextOutW(hdc, x, centerY - 8, stats, (int)wcslen(stats));
-        x += 180;
+        x += 280;
     }
     
     // 进度条（如果正在处理）
@@ -1027,13 +1231,15 @@ void MainWindow::DrawModernStatusBar(HDC hdc, const RECT& rc) {
         x += 15;
         
         // 进度条背景
-        RECT progressBg = { x, centerY - 4, x + 100, centerY + 4 };
+        const int progressBarWidth = 100;
+        RECT progressBg = { x, centerY - 4, x + progressBarWidth, centerY + 4 };
         HBRUSH pbgBrush = CreateSolidBrush(RGB(230, 230, 230));
         FillRect(hdc, &progressBg, pbgBrush);
         DeleteObject(pbgBrush);
         
-        // 进度条前景
-        RECT progressFg = { x, centerY - 4, x + parseProgress, centerY + 4 };
+        // 进度条前景（按比例计算宽度）
+        int fgWidth = parseProgress * progressBarWidth / 100;
+        RECT progressFg = { x, centerY - 4, x + fgWidth, centerY + 4 };
         HBRUSH pfgBrush = CreateSolidBrush(RGB(0, 120, 212));
         FillRect(hdc, &progressFg, pfgBrush);
         DeleteObject(pfgBrush);

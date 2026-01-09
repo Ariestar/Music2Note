@@ -685,3 +685,99 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
     return chords;
 }
+
+// Krumhansl-Schmuckler 调性轮廓（大调和小调）
+static const float KS_MAJOR_PROFILE[12] = {
+    6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f,
+    2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f
+};
+
+static const float KS_MINOR_PROFILE[12] = {
+    6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f,
+    2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f
+};
+
+// 大调调号名称（按五度圈顺序）
+static const wchar_t* MAJOR_KEY_NAMES[15] = {
+    L"Cb Major", L"Gb Major", L"Db Major", L"Ab Major", L"Eb Major",
+    L"Bb Major", L"F Major", L"C Major", L"G Major", L"D Major",
+    L"A Major", L"E Major", L"B Major", L"F# Major", L"C# Major"
+};
+
+// 小调调号名称（按五度圈顺序）
+static const wchar_t* MINOR_KEY_NAMES[15] = {
+    L"Ab Minor", L"Eb Minor", L"Bb Minor", L"F Minor", L"C Minor",
+    L"G Minor", L"D Minor", L"A Minor", L"E Minor", L"B Minor",
+    L"F# Minor", L"C# Minor", L"G# Minor", L"D# Minor", L"A# Minor"
+};
+
+// 计算皮尔逊相关系数
+static float PearsonCorrelation(const float* x, const float* y, int n) {
+    float sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0, sumY2 = 0;
+    for (int i = 0; i < n; ++i) {
+        sumX += x[i];
+        sumY += y[i];
+        sumXY += x[i] * y[i];
+        sumX2 += x[i] * x[i];
+        sumY2 += y[i] * y[i];
+    }
+    float num = n * sumXY - sumX * sumY;
+    float den = std::sqrt((n * sumX2 - sumX * sumX) * (n * sumY2 - sumY * sumY));
+    return (den > 0.0001f) ? (num / den) : 0.0f;
+}
+
+// 调号检测
+KeySignature NoteDetector::DetectKey(const std::vector<Chords>& chords) {
+    KeySignature result;
+    result.fifths = 0;
+    result.isMinor = false;
+    result.name = L"C Major";
+
+    if (chords.empty()) return result;
+
+    // 统计各音高类出现的加权频率（按时值加权）
+    float pitchClass[12] = { 0 };
+    for (const auto& chord : chords) {
+        for (const auto& note : chord.notes) {
+            int pc = note.pitch % 12;
+            pitchClass[pc] += chord.duration;
+        }
+    }
+
+    // 与所有调的轮廓进行相关性计算
+    float bestCorr = -2.0f;
+    int bestKey = 0;  // 0-11 表示 C-B 大调，12-23 表示 C-B 小调
+
+    for (int key = 0; key < 24; ++key) {
+        // 旋转轮廓以匹配当前调
+        float rotatedProfile[12];
+        const float* profile = (key < 12) ? KS_MAJOR_PROFILE : KS_MINOR_PROFILE;
+        int keyRoot = key % 12;
+
+        for (int i = 0; i < 12; ++i) {
+            rotatedProfile[i] = profile[(12 + i - keyRoot) % 12];
+        }
+
+        float corr = PearsonCorrelation(pitchClass, rotatedProfile, 12);
+        if (corr > bestCorr) {
+            bestCorr = corr;
+            bestKey = key;
+        }
+    }
+
+    // 转换为五度圈表示
+    // 音高类到五度圈位置的映射: C=0, G=1, D=2, A=3, E=4, B=5, F#=6, Db=-5, Ab=-4, Eb=-3, Bb=-2, F=-1
+    static const int PC_TO_FIFTHS[12] = { 0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5 };
+    
+    int keyRoot = bestKey % 12;
+    result.isMinor = (bestKey >= 12);
+    result.fifths = PC_TO_FIFTHS[keyRoot];
+
+    // 获取调名
+    int nameIndex = result.fifths + 7;  // -7..+7 映射到 0..14
+    if (nameIndex < 0) nameIndex = 0;
+    if (nameIndex > 14) nameIndex = 14;
+    result.name = result.isMinor ? MINOR_KEY_NAMES[nameIndex] : MAJOR_KEY_NAMES[nameIndex];
+
+    return result;
+}

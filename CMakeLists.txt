@@ -38,6 +38,7 @@ target_link_libraries(WindowsMusicToNote PRIVATE
   user32
   gdi32
   comdlg32
-  comctl32  # 现代控件样式
+  comctl32   # 现代控件样式
+  gdiplus    # GDI+ 抗锯齿绘制
 )
 

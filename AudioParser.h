@@ -62,9 +62,22 @@ public:
         std::vector<int16_t>& pcmData,
         AudioInfo& info);
 
+    // FLAC 加载
+    static bool LoadFlac(const std::wstring& filePath,
+        std::vector<int16_t>& pcmData,
+        AudioInfo& info);
+
+    // OGG 加载
+    static bool LoadOgg(const std::wstring& filePath,
+        std::vector<int16_t>& pcmData,
+        AudioInfo& info);
+
     static float GetDuration(const WavHeader& header);
     static void ConvertToMono(std::vector<int16_t>& pcmData, int numChannels);
     static bool ValidateWavFormat(const WavHeader& header);
+    
+    // 工具函数
+    static std::string WideToUTF8(const std::wstring& wstr);
 
 private:
     static uint32_t FourCC(const char* str);
@@ -73,7 +86,6 @@ private:
     static void Convert32BitFloatTo16Bit(const uint8_t* src, int16_t* dst, size_t count);
     static uint32_t ReadUint32LE(std::istream& stream);
     static uint16_t ReadUint16LE(std::istream& stream);
-    static std::string WideToUTF8(const std::wstring& wstr);
     
     // 根据扩展名检测格式
     static AudioFormat DetectFormatByExtension(const std::wstring& filePath);
