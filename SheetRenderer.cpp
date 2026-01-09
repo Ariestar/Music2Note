@@ -1,4 +1,4 @@
-﻿#include "SheetRenderer.h"
+#include "SheetRenderer.h"
 #include "GdiHelper.h"
 #include <cmath>
 #include <algorithm>

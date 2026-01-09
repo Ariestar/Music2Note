@@ -6,6 +6,24 @@
 #include <iostream>
 #include <windows.h>
 
+// 音频格式枚举
+enum class AudioFormat {
+    Unknown,
+    WAV,
+    MP3,
+    FLAC,  // 预留
+    OGG    // 预留
+};
+
+// 统一的音频信息结构
+struct AudioInfo {
+    uint32_t sampleRate = 0;    // 采样率
+    uint16_t channels = 0;      // 声道数
+    uint16_t bitsPerSample = 0; // 位深
+    float duration = 0.0f;      // 时长（秒）
+    AudioFormat format = AudioFormat::Unknown; // 源文件格式
+};
+
 #pragma pack(push, 1)
 struct WavHeader {
     uint32_t chunkId;       // "RIFF"
@@ -26,9 +44,23 @@ struct WavHeader {
 
 class AudioParser {
 public:
+    // 统一加载接口 - 自动检测格式
+    static bool LoadAudio(const std::wstring& filePath,
+        std::vector<int16_t>& pcmData,
+        AudioInfo& info);
+
+    // 格式检测
+    static AudioFormat DetectFormat(const std::wstring& filePath);
+
+    // WAV 加载（内部使用，保持兼容）
     static bool LoadWav(const std::wstring& filePath,
         std::vector<int16_t>& pcmData,
         WavHeader& header);
+
+    // MP3 加载
+    static bool LoadMp3(const std::wstring& filePath,
+        std::vector<int16_t>& pcmData,
+        AudioInfo& info);
 
     static float GetDuration(const WavHeader& header);
     static void ConvertToMono(std::vector<int16_t>& pcmData, int numChannels);
@@ -42,4 +74,7 @@ private:
     static uint32_t ReadUint32LE(std::istream& stream);
     static uint16_t ReadUint16LE(std::istream& stream);
     static std::string WideToUTF8(const std::wstring& wstr);
+    
+    // 根据扩展名检测格式
+    static AudioFormat DetectFormatByExtension(const std::wstring& filePath);
 };

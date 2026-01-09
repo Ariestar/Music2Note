@@ -7,6 +7,11 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
+#include <cctype>
+
+// minimp3 实现
+#define MINIMP3_IMPLEMENTATION
+#include "minimp3_ex.h"
 
 // Convert wide string to UTF-8 for std::ifstream paths
 std::string AudioParser::WideToUTF8(const std::wstring& wstr) {
@@ -222,5 +227,109 @@ void AudioParser::Convert32BitFloatTo16Bit(const uint8_t* src, int16_t* dst, siz
         int32_t sample = static_cast<int32_t>(std::round(f * 32767.0f));
         sample = std::clamp(sample, -32768, 32767);
         dst[i] = static_cast<int16_t>(sample);
+    }
+}
+
+// 根据扩展名检测音频格式
+AudioFormat AudioParser::DetectFormatByExtension(const std::wstring& filePath) {
+    size_t dotPos = filePath.rfind(L'.');
+    if (dotPos == std::wstring::npos) {
+        return AudioFormat::Unknown;
+    }
+    
+    std::wstring ext = filePath.substr(dotPos);
+    // 转换为小写
+    for (auto& c : ext) {
+        c = std::towlower(c);
+    }
+    
+    if (ext == L".wav") return AudioFormat::WAV;
+    if (ext == L".mp3") return AudioFormat::MP3;
+    if (ext == L".flac") return AudioFormat::FLAC;
+    if (ext == L".ogg") return AudioFormat::OGG;
+    
+    return AudioFormat::Unknown;
+}
+
+// 格式检测（公开接口）
+AudioFormat AudioParser::DetectFormat(const std::wstring& filePath) {
+    return DetectFormatByExtension(filePath);
+}
+
+// MP3 加载
+bool AudioParser::LoadMp3(const std::wstring& filePath,
+                          std::vector<int16_t>& pcmData,
+                          AudioInfo& info) {
+    pcmData.clear();
+    
+    mp3dec_t mp3d;
+    mp3dec_file_info_t fileInfo;
+    memset(&fileInfo, 0, sizeof(fileInfo));
+    
+    std::string path = WideToUTF8(filePath);
+    int result = mp3dec_load(&mp3d, path.c_str(), &fileInfo, NULL, NULL);
+    
+    if (result != 0 || fileInfo.samples == 0) {
+        std::cerr << "Failed to decode MP3 file: " << path << std::endl;
+        if (fileInfo.buffer) {
+            free(fileInfo.buffer);
+        }
+        return false;
+    }
+    
+    // 复制 PCM 数据
+    pcmData.assign(fileInfo.buffer, fileInfo.buffer + fileInfo.samples);
+    
+    // 填充音频信息
+    info.sampleRate = fileInfo.hz;
+    info.channels = fileInfo.channels;
+    info.bitsPerSample = 16; // minimp3 始终输出 16-bit
+    info.format = AudioFormat::MP3;
+    info.duration = static_cast<float>(fileInfo.samples) / fileInfo.hz / fileInfo.channels;
+    
+    // 释放 minimp3 分配的内存
+    free(fileInfo.buffer);
+    
+    // 如果是多声道，转换为单声道
+    if (info.channels > 1) {
+        ConvertToMono(pcmData, info.channels);
+        info.channels = 1;
+    }
+    
+    return true;
+}
+
+// 统一加载接口
+bool AudioParser::LoadAudio(const std::wstring& filePath,
+                            std::vector<int16_t>& pcmData,
+                            AudioInfo& info) {
+    AudioFormat format = DetectFormat(filePath);
+    
+    switch (format) {
+    case AudioFormat::WAV: {
+        WavHeader header;
+        if (!LoadWav(filePath, pcmData, header)) {
+            return false;
+        }
+        // 填充 AudioInfo
+        info.sampleRate = header.sampleRate;
+        info.channels = 1; // LoadWav 已经转换为单声道
+        info.bitsPerSample = 16; // 已转换为 16-bit
+        info.format = AudioFormat::WAV;
+        info.duration = GetDuration(header);
+        return true;
+    }
+    
+    case AudioFormat::MP3:
+        return LoadMp3(filePath, pcmData, info);
+    
+    case AudioFormat::FLAC:
+    case AudioFormat::OGG:
+        std::cerr << "Format not yet supported\n";
+        return false;
+    
+    default:
+        std::cerr << "Unknown audio format\n";
+        return false;
     }
 }

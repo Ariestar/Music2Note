@@ -264,7 +264,7 @@ void MainWindow::OnSelectAudio() {
     ofn.hwndOwner = hwnd;
     ofn.lpstrFile = filePath;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = L"WAV音频文件 (*.wav)\0*.wav\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"音频文件 (*.wav;*.mp3)\0*.wav;*.mp3\0WAV文件 (*.wav)\0*.wav\0MP3文件 (*.mp3)\0*.mp3\0所有文件 (*.*)\0*.*\0";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_READONLY;
 
     if (!GetOpenFileNameW(&ofn)) {
@@ -294,15 +294,15 @@ void MainWindow::OnDropFiles(HDROP hDrop) {
     DragQueryFileW(hDrop, 0, filePath, MAX_PATH);
     DragFinish(hDrop);
 
-    // 检查文件扩展名是否为 .wav
+    // 检查文件扩展名是否为支持的格式
     std::wstring path(filePath);
     size_t dotPos = path.rfind(L'.');
     if (dotPos != std::wstring::npos) {
         std::wstring ext = path.substr(dotPos);
         // 转换为小写比较
         for (auto& c : ext) c = towlower(c);
-        if (ext != L".wav") {
-            ShowError(L"只支持 WAV 格式的音频文件");
+        if (ext != L".wav" && ext != L".mp3") {
+            ShowError(L"只支持 WAV 和 MP3 格式的音频文件");
             return;
         }
     }
@@ -338,25 +338,26 @@ void MainWindow::ProcessAudioFile(const std::wstring& filePath) {
 
 // 解析音频文件的主函数
 std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
-    WavHeader header;
+    AudioInfo info;
     std::vector<int16_t> pcmData;
 
-    // 1. 解析WAV文件
-    if (!AudioParser::LoadWav(filePath, pcmData, header)) {
+    // 1. 解析音频文件（自动检测格式）
+    if (!AudioParser::LoadAudio(filePath, pcmData, info)) {
         // 发送错误信息
         PostMessageW(hwnd, WM_SHOW_ERROR, 0,
-            (LPARAM)L"无法读取WAV文件\n确保文件是16位PCM格式的合法 WAV 文件");
+            (LPARAM)L"无法读取音频文件\n确保文件是有效的 WAV 或 MP3 格式");
         return {};
     }
 
     // 2. 更新状态：显示音频基本信息
     wchar_t status[256];
-    swprintf_s(status, L"采样率:%d Hz, 位深:%d位, 通道数:%d",
-        header.sampleRate, header.bitsPerSample, header.numChannels);
+    const wchar_t* formatName = (info.format == AudioFormat::MP3) ? L"MP3" : L"WAV";
+    swprintf_s(status, L"格式:%s, 采样率:%d Hz, 时长:%.1f秒",
+        formatName, info.sampleRate, info.duration);
     SetWindowTextW(GetDlgItem(hwnd, ID_STATUS_TEXT), status);
 
     // 3. 检测和弦信息
-    return NoteDetector::DetectChords(pcmData, header.sampleRate);
+    return NoteDetector::DetectChords(pcmData, info.sampleRate);
 }
 
 // 检测音符组的函数：根据和弦信息推导音符的五线谱位置

@@ -13,7 +13,10 @@ add_executable(WindowsMusicToNote WIN32
   SheetRenderer.cpp
 )
 
-target_include_directories(WindowsMusicToNote PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(WindowsMusicToNote PRIVATE 
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
 
 # Win32 Unicode entrypoint (wWinMain) + common MSVC quality-of-life defines
 target_compile_definitions(WindowsMusicToNote PRIVATE

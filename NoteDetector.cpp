@@ -1,4 +1,4 @@
-﻿#define _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES
 #include "NoteDetector.h"
 #include <vector>
 #include <complex>
