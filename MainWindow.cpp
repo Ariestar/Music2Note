@@ -102,9 +102,10 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     switch (msg) {
         // 自定义消息：处理音频解析完成后的刷新
     case WM_AUDIO_PARSED: {
-        InvalidateRect(hwnd, NULL, TRUE); // 强制重绘
-        UpdateWindow(hwnd);               // 更新窗口
-        SetWindowTextW(GetDlgItem(hwnd, ID_STATUS_TEXT), L"音频解析完成");
+        // 刷新乐谱区域控件
+        HWND hSheet = GetDlgItem(hwnd, ID_SHEET_AREA);
+        InvalidateRect(hSheet, NULL, TRUE);
+        UpdateWindow(hSheet);
         return 0;
     }
 
@@ -125,8 +126,8 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 
     // 创建窗口时的初始化
     case WM_CREATE: {
-        // 1. 选择WAV音频文件按钮
-        CreateWindowExW(0, L"BUTTON", L"选择WAV音频",
+        // 1. 选择音频文件按钮
+        CreateWindowExW(0, L"BUTTON", L"选择音频文件",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
             20, 20, 150, 30,
             hwnd, (HMENU)ID_BTN_SELECT_AUDIO, hInst, NULL);
@@ -137,9 +138,9 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             180, 20, 150, 30,
             hwnd, (HMENU)ID_BTN_SAVE, hInst, NULL);
 
-        // 3. 乐谱区域静态控制
-        CreateWindowExW(0, L"STATIC", L"",
-            WS_CHILD | WS_VISIBLE | WS_BORDER,
+        // 3. 乐谱区域 - 使用 SS_OWNERDRAW 以便自定义绘制
+        CreateWindowExW(WS_EX_CLIENTEDGE, L"STATIC", L"",
+            WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
             20, 70, SHEET_WIDTH, SHEET_HEIGHT,
             hwnd, (HMENU)ID_SHEET_AREA, hInst, NULL);
 
@@ -171,6 +172,44 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             OnSaveSheet();   // 处理保存乐谱图片
         }
         return 0;
+    }
+
+    // 自绘控件消息 - 绘制乐谱区域
+    case WM_DRAWITEM: {
+        LPDRAWITEMSTRUCT pDIS = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
+        if (pDIS->CtlID == ID_SHEET_AREA) {
+            // 填充白色背景
+            HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
+            FillRect(pDIS->hDC, &pDIS->rcItem, whiteBrush);
+            DeleteObject(whiteBrush);
+
+            if (hasNotes && !isProcessing) {
+                // 绘制乐谱
+                SheetRenderer::Draw(pDIS->hDC, pDIS->rcItem, chords, noteGroups);
+
+                // 更新状态信息
+                wchar_t status[256];
+                swprintf_s(status, L"已检测到%zu个和弦，%zu个音符组",
+                    chords.size(), noteGroups.size());
+                SetWindowTextW(GetDlgItem(hwnd, ID_STATUS_TEXT), status);
+            }
+            else if (!hasNotes && !isProcessing) {
+                // 显示提示文字
+                SetBkMode(pDIS->hDC, TRANSPARENT);
+                SetTextColor(pDIS->hDC, RGB(128, 128, 128));
+                DrawTextW(pDIS->hDC, L"请选择或拖拽音频文件（WAV/MP3）", -1, &pDIS->rcItem,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            else if (isProcessing) {
+                // 显示处理中提示
+                SetBkMode(pDIS->hDC, TRANSPARENT);
+                SetTextColor(pDIS->hDC, RGB(0, 0, 255));
+                DrawTextW(pDIS->hDC, L"正在解析音频，请稍候...", -1, &pDIS->rcItem,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            return TRUE;
+        }
+        break;
     }
 
     // 窗口重绘消息
@@ -207,47 +246,15 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     default:
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-// 绘制乐谱的窗口消息响应
+// 绘制主窗口（乐谱绘制已移至 WM_DRAWITEM）
 void MainWindow::OnPaint() {
     PAINTSTRUCT ps;
-    HDC hdc = BeginPaint(hwnd, &ps); // 获取绘图设备上下文
-
-    if (hasNotes && !isProcessing) {
-        // 如果有音符且未处理中，绘制乐谱
-        RECT sheetRect;
-        HWND hSheet = GetDlgItem(hwnd, ID_SHEET_AREA);
-        GetClientRect(hSheet, &sheetRect);
-        MapWindowPoints(hSheet, hwnd, (LPPOINT)&sheetRect, 2);
-
-        // 调试：输出绘制区域信息
-        wchar_t debugMsg[256];
-        swprintf_s(debugMsg, L"OnPaint: sheetRect=(%d,%d,%d,%d), chords=%zu",
-            sheetRect.left, sheetRect.top, sheetRect.right, sheetRect.bottom, chords.size());
-        OutputDebugStringW(debugMsg);
-
-        // 使用SheetRenderer绘制乐谱
-        SheetRenderer::Draw(hdc, sheetRect, chords, noteGroups);
-
-        // 更新状态信息显示
-        wchar_t status[256];
-        swprintf_s(status, L"已检测到%zu个和弦，%zu个音符组",
-            chords.size(), noteGroups.size());
-        SetWindowTextW(GetDlgItem(hwnd, ID_STATUS_TEXT), status);
-    }
-    else if (isProcessing) {
-        // 如果正在处理音频，则显示"处理中..."的提示
-        RECT clientRect;
-        GetClientRect(hwnd, &clientRect);
-
-        SetBkMode(hdc, TRANSPARENT);        // 背景透明
-        SetTextColor(hdc, RGB(0, 0, 255));  // 文本颜色为蓝色
-        DrawTextW(hdc, L"处理中，请稍候...", -1, &clientRect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
-
-    EndPaint(hwnd, &ps); // 结束绘制，释放设备上下文
+    HDC hdc = BeginPaint(hwnd, &ps);
+    // 主窗口不需要特殊绘制，乐谱区域由 WM_DRAWITEM 处理
+    EndPaint(hwnd, &ps);
 }
 
 // 选择音频文件按钮的响应函数
