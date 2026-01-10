@@ -12,7 +12,7 @@ public:
     // 绘制乐谱（按页绘制，支持缩放，支持调号）
     static void Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& chords,
         const std::vector<NoteGroup>& noteGroups, int currentPage = 0, float scale = 1.0f,
-        int keyFifths = 0);
+        int keyFifths = 0, int timeSigNumerator = 4, int timeSigDenominator = 4);
 
     // 计算总页数
     static int CalculateTotalPages(const RECT& rect, const std::vector<Chords>& chords, float scale = 1.0f);
@@ -56,8 +56,8 @@ private:
     static void DrawGrandStaffAt(Gdiplus::Graphics& g, int trebleTop, const StaffConfig& config);  // 大谱表
     static void DrawTrebleClefAt(Gdiplus::Graphics& g, int staffTop, const StaffConfig& config);
     static void DrawBassClefAt(Gdiplus::Graphics& g, int staffTop, const StaffConfig& config);    // 低音谱号
-    static void DrawTimeSignatureAt(Gdiplus::Graphics& g, int x, int staffTop, const StaffConfig& config);
-    static void DrawGrandStaffTimeSignatureAt(Gdiplus::Graphics& g, int x, int trebleTop, const StaffConfig& config);  // 大谱表拍号
+    static void DrawTimeSignatureAt(Gdiplus::Graphics& g, int x, int staffTop, int numerator, int denominator, const StaffConfig& config);
+    static void DrawGrandStaffTimeSignatureAt(Gdiplus::Graphics& g, int x, int trebleTop, int numerator, int denominator, const StaffConfig& config);  // 大谱表拍号
     static void DrawMeasureBarAt(Gdiplus::Graphics& g, int x, int staffTop, const StaffConfig& config);
     static void DrawGrandStaffMeasureBarAt(Gdiplus::Graphics& g, int x, int trebleTop, const StaffConfig& config);  // 大谱表小节线
     static void DrawEndBarAt(Gdiplus::Graphics& g, int x, int staffTop, const StaffConfig& config);

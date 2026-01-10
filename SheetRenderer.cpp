@@ -160,7 +160,7 @@ int SheetRenderer::CalculateTotalPages(const RECT& rect, const std::vector<Chord
 
 // 主绘制函数（双缓冲，智能行高，按页绘制，支持缩放，支持调号）
 void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& chords,
-    const std::vector<NoteGroup>& noteGroups, int currentPage, float scale, int keyFifths) {
+    const std::vector<NoteGroup>& noteGroups, int currentPage, float scale, int keyFifths, int timeSigNumerator, int timeSigDenominator) {
 
     const int originalWidth = rect.right - rect.left;
     const int originalHeight = rect.bottom - rect.top;
@@ -301,7 +301,7 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
     DrawGrandStaffAt(graphics, currentStaffTop, config);
     int keyWidth = DrawGrandStaffKeySignatureAt(graphics, config.leftMargin + 55, currentStaffTop, keyFifths, config);
     if (currentPage == 0) {
-        DrawGrandStaffTimeSignatureAt(graphics, config.leftMargin + 55 + keyWidth, currentStaffTop, config);
+        DrawGrandStaffTimeSignatureAt(graphics, config.leftMargin + 55 + keyWidth, currentStaffTop, timeSigNumerator, timeSigDenominator, config);
     }
 
     for (size_t i = chordStart; i <= chordEnd && i < chords.size(); ++i) {
@@ -561,15 +561,20 @@ void SheetRenderer::DrawTrebleClefAt(Gdiplus::Graphics& g, int staffTop, const S
     g.FillEllipse(&dotBrush, clefX - 5, clefY + 40, 10, 10);
 }
 
-void SheetRenderer::DrawTimeSignatureAt(Gdiplus::Graphics& g, int x, int staffTop, const StaffConfig& config) {
+void SheetRenderer::DrawTimeSignatureAt(Gdiplus::Graphics& g, int x, int staffTop, int numerator, int denominator, const StaffConfig& config) {
     Gdiplus::FontFamily fontFamily(L"Times New Roman");
     Gdiplus::Font font(&fontFamily, (float)(config.lineSpacing * 2.2f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush textBrush(Gdiplus::Color(255, 26, 26, 26));
     Gdiplus::StringFormat format;
     format.SetAlignment(Gdiplus::StringAlignmentCenter);
 
-    g.DrawString(L"4", 1, &font, Gdiplus::PointF((float)x, (float)(staffTop - 5)), &format, &textBrush);
-    g.DrawString(L"4", 1, &font, Gdiplus::PointF((float)x, (float)(staffTop + 2 * config.lineSpacing - 5)), &format, &textBrush);
+    wchar_t numBuf[8] = {};
+    wchar_t denBuf[8] = {};
+    _snwprintf_s(numBuf, _countof(numBuf), _TRUNCATE, L"%d", numerator);
+    _snwprintf_s(denBuf, _countof(denBuf), _TRUNCATE, L"%d", denominator);
+
+    g.DrawString(numBuf, 1, &font, Gdiplus::PointF((float)x, (float)(staffTop - 5)), &format, &textBrush);
+    g.DrawString(denBuf, 1, &font, Gdiplus::PointF((float)x, (float)(staffTop + 2 * config.lineSpacing - 5)), &format, &textBrush);
 }
 
 // 绘制调号（返回调号占用的宽度）
@@ -706,10 +711,10 @@ void SheetRenderer::DrawBassClefAt(Gdiplus::Graphics& g, int staffTop, const Sta
 }
 
 // 大谱表拍号
-void SheetRenderer::DrawGrandStaffTimeSignatureAt(Gdiplus::Graphics& g, int x, int trebleTop, const StaffConfig& config) {
+void SheetRenderer::DrawGrandStaffTimeSignatureAt(Gdiplus::Graphics& g, int x, int trebleTop, int numerator, int denominator, const StaffConfig& config) {
     int bassTop = trebleTop + 4 * config.lineSpacing + config.grandStaffGap;
-    DrawTimeSignatureAt(g, x, trebleTop, config);
-    DrawTimeSignatureAt(g, x, bassTop, config);
+    DrawTimeSignatureAt(g, x, trebleTop, numerator, denominator, config);
+    DrawTimeSignatureAt(g, x, bassTop, numerator, denominator, config);
 }
 
 // 大谱表调号
@@ -796,7 +801,7 @@ void SheetRenderer::DrawGrandStaffChordAt(Gdiplus::Graphics& g, int x, int trebl
         bool isUpward = ShouldStemUp(trebleNotes, 71);
         for (const auto& note : trebleNotes) {
             int y = GetNoteYAt(trebleTop, note.pitch, config);
-            bool isFilled = (duration <= 0.5f);
+            bool isFilled = (duration <= 1.0f);
             DrawLedgerLinesAt(g, x, y, trebleTop, note.pitch, config);
             DrawNoteHeadAt(g, x, y, isFilled, note.accidental, config);
             
@@ -812,7 +817,7 @@ void SheetRenderer::DrawGrandStaffChordAt(Gdiplus::Graphics& g, int x, int trebl
         bool isUpward = ShouldStemUp(bassNotes, 50);
         for (const auto& note : bassNotes) {
             int y = GetBassNoteYAt(bassTop, note.pitch, config);
-            bool isFilled = (duration <= 0.5f);
+            bool isFilled = (duration <= 1.0f);
             DrawLedgerLinesForBassAt(g, x, y, bassTop, note.pitch, config);
             DrawNoteHeadAt(g, x, y, isFilled, note.accidental, config);
             
@@ -832,7 +837,7 @@ void SheetRenderer::DrawChordAt(Gdiplus::Graphics& g, int x, int staffTop,
 
     for (const auto& note : notes) {
         int y = GetNoteYAt(staffTop, note.pitch, config);
-        bool isFilled = (duration <= 0.5f);
+        bool isFilled = (duration <= 1.0f);
 
         DrawLedgerLinesAt(g, x, y, staffTop, note.pitch, config);
         DrawNoteHeadAt(g, x, y, isFilled, note.accidental, config);
@@ -973,7 +978,7 @@ void SheetRenderer::DrawNoteHeadAt(Gdiplus::Graphics& g, int x, int y, bool isFi
 
 void SheetRenderer::DrawNoteStemAt(Gdiplus::Graphics& g, int x, int y, bool isUp,
     float duration, const StaffConfig& config, bool skipFlag) {
-    if (duration >= 1.0f) return;
+    if (duration >= 4.0f) return;
     
     // 如果是符杠组的一部分，完全跳过符干绘制（将在 DrawBeamGroup 中绘制）
     if (skipFlag) return;
@@ -1084,7 +1089,9 @@ bool SheetRenderer::ShouldStemUp(const std::vector<Note>& notes, int middleLineP
 }
 
 int SheetRenderer::GetNoteSpacing(float duration) {
-    if (duration >= 1.0f) return 65;
+    if (duration >= 4.0f) return 80;
+    if (duration >= 2.0f) return 70;
+    if (duration >= 1.0f) return 60;
     if (duration >= 0.5f) return 45;
     if (duration >= 0.25f) return 36;
     if (duration >= 0.125f) return 28;
@@ -1223,25 +1230,34 @@ void SheetRenderer::DrawBeamGroup(Gdiplus::Graphics& g,
 // 量化时值
 void SheetRenderer::QuantizeDurations(std::vector<Chords>& chords) {
     // 目标时值网格（仅允许：全音符、二分、四分、八分、十六分）
-    // 暂时不包含附点音符，目的是最大程度简化节奏，解决“符杠太多”的问题
     const std::vector<float> grid = { 4.0f, 2.0f, 1.0f, 0.5f, 0.25f };
-    
+
+    float residual = 0.0f;
     for (auto& chord : chords) {
+        float desired = chord.duration + residual;
+
         float minDiff = 1000.0f;
-        float bestDuration = 0.25f; // 默认最小为十六分音符
-        
-        // 寻找最接近的网格
+        float bestDuration = 0.25f;
+
         for (float target : grid) {
-            float diff = std::abs(chord.duration - target);
+            float diff = std::abs(desired - target);
             if (diff < minDiff) {
                 minDiff = diff;
                 bestDuration = target;
             }
         }
-        
-        // 强制最小为 0.25 (十六分音符)，避免出现三十二分音符
+
         if (bestDuration < 0.25f) bestDuration = 0.25f;
-        
+
+        residual = desired - bestDuration;
         chord.duration = bestDuration;
+        for (auto& n : chord.notes) n.duration = chord.duration;
+    }
+
+    const float beatsPerMeasure = 4.0f;
+    float accumulatedBeats = 0.0f;
+    for (auto& chord : chords) {
+        chord.measure = static_cast<int>(accumulatedBeats / beatsPerMeasure);
+        accumulatedBeats += chord.duration;
     }
 }

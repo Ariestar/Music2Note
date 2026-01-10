@@ -116,12 +116,6 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     case WM_AUDIO_PARSED: {
         parseProgress = 100;
         
-        // 归一化音高范围（避免超出五线谱太多）
-        chords = SheetRenderer::NormalizePitchRange(chords);
-
-        // 量化时值（强制对齐到 1/4, 1/8, 1/16 网格，解决符杠过多问题）
-        SheetRenderer::QuantizeDurations(chords);
-        
         // 计算总页数并重置到第一页
         RECT sheetRect = { 0, 0, SHEET_WIDTH, SHEET_HEIGHT };
         totalPages = SheetRenderer::CalculateTotalPages(sheetRect, chords, zoomScale);
@@ -883,9 +877,21 @@ std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
     detectedBPM = NoteDetector::DetectBPM(pcmData, info.sampleRate);
 
     // 4. 检测和弦
-    auto detectedChords = NoteDetector::DetectChords(pcmData, info.sampleRate, [this](int progress) {
+    auto detectedChords = NoteDetector::DetectChords(pcmData, info.sampleRate, detectedBPM, [this](int progress) {
         PostMessageW(hwnd, WM_PROGRESS, progress, 0);
-    });
+    }, DetectionPreset::PolyphonicStable);
+
+    detectedTimeSigDenominator = 4;
+    detectedTimeSigNumerator = NoteDetector::EstimateBeatsPerMeasure(detectedChords);
+    if (detectedTimeSigNumerator < 2 || detectedTimeSigNumerator > 12) detectedTimeSigNumerator = 4;
+
+    {
+        float accumulatedBeats = 0.0f;
+        for (auto& c : detectedChords) {
+            c.measure = static_cast<int>(accumulatedBeats / static_cast<float>(detectedTimeSigNumerator));
+            accumulatedBeats += c.duration;
+        }
+    }
 
     // 5. 检测调号
     KeySignature key = NoteDetector::DetectKey(detectedChords);
@@ -1048,7 +1054,7 @@ bool MainWindow::SaveSheetToImage(const std::wstring& filePath, ImageFormat form
     DeleteObject(whiteBrush);
     
     // 绘制乐谱
-    SheetRenderer::Draw(memDC, drawRect, this->chords, this->noteGroups, 0, 1.0f, this->detectedKeyFifths);
+    SheetRenderer::Draw(memDC, drawRect, this->chords, this->noteGroups, 0, 1.0f, this->detectedKeyFifths, this->detectedTimeSigNumerator, this->detectedTimeSigDenominator);
     GdiFlush();
     
     bool success = false;
@@ -1316,7 +1322,7 @@ void MainWindow::DrawSheetArea(HDC hdc, const RECT& rc) {
 
     if (hasNotes && !isProcessing) {
         // 绘制乐谱（按页绘制，带缩放，带调号）
-        SheetRenderer::Draw(hdc, contentRect, chords, noteGroups, currentPage, zoomScale, detectedKeyFifths);
+        SheetRenderer::Draw(hdc, contentRect, chords, noteGroups, currentPage, zoomScale, detectedKeyFifths, detectedTimeSigNumerator, detectedTimeSigDenominator);
     }
     else if (!hasNotes && !isProcessing) {
         // 显示提示文字

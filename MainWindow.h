@@ -108,6 +108,8 @@ private:
     int detectedBPM = 0;
     std::wstring detectedKeyName;
     int detectedKeyFifths = 0;           // 调号升降号数量（-7 到 +7）
+    int detectedTimeSigNumerator = 4;
+    int detectedTimeSigDenominator = 4;
 
     // 翻页相关
     int currentPage = 0;             // 当前页码（从0开始）

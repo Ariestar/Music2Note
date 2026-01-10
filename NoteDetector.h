@@ -4,7 +4,7 @@
 #include <complex>
 #include <string>
 #include <functional>
-#include "MainWindow.h"
+#include "MusicData.h"
 
 // FFT 复数类型定义
 typedef std::complex<double> Complex;
@@ -16,10 +16,38 @@ struct KeySignature {
     std::wstring name;      // 调名，如 "C Major", "A Minor"
 };
 
+enum class DetectionPreset { Stable, Sensitive, PolyphonicStable, PolyphonicSensitive };
+
+struct DetectionTuning {
+    float onsetMinPeak = 0.25f;
+    float onsetMadK = 3.5f;
+    float onsetMinBase = 0.08f;
+    float onsetDebounceBeatFraction = 0.125f;
+    float onsetDebounceMinSec = 0.05f;
+    float onsetDebounceMaxSec = 0.12f;
+    float boundaryMinIntervalSec = 0.07f;
+    float boundaryMinIntervalBeatFraction = 0.25f;
+    float hardSplitMinOnsetStrength = 0.40f;
+    float hardSplitEnergyDelta = 0.12f;
+    float noteMinRmsFactor = 1.10f;
+    float noteLongSec = 0.12f;
+    bool polyphonic = false;
+    int polyMaxNotes = 4;
+    int polySplitPitch = 60;
+    float gridStepBeats = 0.25f;
+    float polyFlatnessMax = 0.62f;
+    float polyPeakNoiseMul = 7.0f;
+    float polyPeakSnrMin = 10.0f;
+    float polyPeakNeighborRatio = 1.25f;
+};
+
 class NoteDetector {
 public:
     // 检测和弦序列
-    static std::vector<Chords> DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, std::function<void(int)> progressCallback = nullptr);
+    static std::vector<Chords> DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm = -1, std::function<void(int)> progressCallback = nullptr);
+    static std::vector<Chords> DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, DetectionPreset preset);
+    static std::vector<Chords> DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, const DetectionTuning& tuning);
+    static int EstimateBeatsPerMeasure(const std::vector<Chords>& chords);
 
     // 检测调号（基于 Krumhansl-Schmuckler 算法）
     static KeySignature DetectKey(const std::vector<Chords>& chords);
@@ -32,6 +60,9 @@ public:
 
     // 获取频谱能量
     static std::vector<float> GetSpectralEnergy(const std::vector<int16_t>& pcmData, uint32_t sampleRate);
+
+    static float EstimateFundamentalFrequencyHz(const int16_t* data, size_t size, uint32_t sampleRate);
+    static int FrequencyToMidi(float frequencyHz);
 
 private:
     // FFT 变换（Cooley-Tukey 算法）
