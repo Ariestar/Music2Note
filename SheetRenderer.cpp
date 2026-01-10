@@ -2,13 +2,15 @@
 #include <cmath>
 #include <algorithm>
 #include <numeric>
+#include <set>
+#include <map>
 
 ULONG_PTR SheetRenderer::gdiplusToken = 0;
 
 // 行高常量（Dorico 风格：紧凑但清晰）
 static const int STAFF_HEIGHT = 64;       // 五线谱本身高度 (4 * lineSpacing)
-static const int LINE_MARGIN_TOP = 12;    // 每行上方间距
-static const int LINE_MARGIN_BOTTOM = 12; // 每行下方间距
+static const int LINE_MARGIN_TOP = 6;     // 每行上方间距
+static const int LINE_MARGIN_BOTTOM = 6;  // 每行下方间距
 
 void SheetRenderer::InitGdiPlus() {
     Gdiplus::GdiplusStartupInput gdiplusStartupInput;
@@ -98,32 +100,20 @@ std::pair<int, int> SheetRenderer::GetPitchRange(const std::vector<Chords>& chor
     return {minPitch, maxPitch};
 }
 
-// 根据音高范围计算行高（Dorico 风格：上下对称间距）
+// 根据音高范围计算行高（大谱表模式：固定高度）
 int SheetRenderer::CalculateLineHeight(int minPitch, int maxPitch, const StaffConfig& config) {
-    int e4Pos = PitchToStaffPosition(64);   // E4 底线
-    int f5Pos = PitchToStaffPosition(77);   // F5 顶线
-    int minPos = PitchToStaffPosition(minPitch);
-    int maxPos = PitchToStaffPosition(maxPitch);
+    (void)minPitch; (void)maxPitch;  // 大谱表模式不再基于音高动态调整
     
-    // 计算超出五线谱的音级数
-    int extraLow = std::max(0, e4Pos - minPos);
-    int extraHigh = std::max(0, maxPos - f5Pos);
-    
-    int halfSpacing = config.lineSpacing / 2;
-    
-    // 加线区域 + 符干空间（紧凑）
-    int extraLowHeight = extraLow * halfSpacing + 28;
-    int extraHighHeight = extraHigh * halfSpacing + 28;
-    
-    // 五线谱高度 + 上下扩展 + 上下对称间距
-    return STAFF_HEIGHT + extraLowHeight + extraHighHeight + LINE_MARGIN_TOP + LINE_MARGIN_BOTTOM;
+    // 大谱表高度 = 高音谱表(64) + 间距(48) + 低音谱表(64) + 上下边距
+    const int GRAND_STAFF_HEIGHT = STAFF_HEIGHT + config.grandStaffGap + STAFF_HEIGHT;
+    return GRAND_STAFF_HEIGHT + LINE_MARGIN_TOP + LINE_MARGIN_BOTTOM + 40;  // 额外空间给加线
 }
 
 // 计算每页能显示多少行
 static int CalculateLinesPerPage(int viewHeight, const std::vector<int>& lineHeights, int startLine) {
     if (lineHeights.empty()) return 1;
     
-    const int PAGE_MARGIN = 50; // 页面上下边距（对称）
+    const int PAGE_MARGIN = 70; // 页面上下边距（为调号/高音符预留空间）
     int usedHeight = PAGE_MARGIN;
     int lines = 0;
     
@@ -168,9 +158,9 @@ int SheetRenderer::CalculateTotalPages(const RECT& rect, const std::vector<Chord
     return std::max(1, pages);
 }
 
-// 主绘制函数（双缓冲，智能行高，按页绘制，支持缩放）
+// 主绘制函数（双缓冲，智能行高，按页绘制，支持缩放，支持调号）
 void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& chords,
-    const std::vector<NoteGroup>& noteGroups, int currentPage, float scale) {
+    const std::vector<NoteGroup>& noteGroups, int currentPage, float scale, int keyFifths) {
 
     const int originalWidth = rect.right - rect.left;
     const int originalHeight = rect.bottom - rect.top;
@@ -208,6 +198,28 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
     StaffConfig config;
     config.staffWidth = width - config.leftMargin - config.rightMargin;
     if (config.staffWidth <= 0) config.staffWidth = 800;
+
+    // Dorico 式智能分界点计算：
+    // 使用音高中位数作为分界点（但限制在 C3=48 到 C5=72 范围内）
+    // 这样可以确保高低音谱表的音符分布更均衡
+    int splitPitch = 60;  // 默认中央C
+    if (!chords.empty()) {
+        std::vector<int> allPitches;
+        for (const auto& chord : chords) {
+            for (const auto& note : chord.notes) {
+                allPitches.push_back(note.pitch);
+            }
+        }
+        
+        if (!allPitches.empty()) {
+            std::sort(allPitches.begin(), allPitches.end());
+            int median = allPitches[allPitches.size() / 2];
+            
+            // 限制分界点在合理范围内（G3=55 到 C5=72）
+            // 之前的 48(C3) 太低了，会导致原本属于低音谱表的音符（如D3）被分到高音谱表
+            splitPitch = std::max(55, std::min(72, median));
+        }
+    }
 
     // 预计算每行的范围和行高（使用缩放后的尺寸）
     RECT scaledRect = { 0, 0, width, height };
@@ -248,7 +260,7 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
     }
     
     // 计算额外间距（均匀分配到各行之间）
-    const int PAGE_MARGIN = 50;
+    const int PAGE_MARGIN = 70;  // 页面边距（为调号/高音符预留空间）
     int availableHeight = height - 2 * PAGE_MARGIN;
     int extraSpace = std::max(0, availableHeight - totalContentHeight);
     int extraPerGap = (pageLineCount > 1) ? extraSpace / (pageLineCount - 1) : 0;
@@ -259,29 +271,63 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
         startY = (height - totalContentHeight) / 2;
     }
 
+    // 构建需要符杠连接的和弦索引集合，以及首选谱表
+    std::set<size_t> beamedChordIndices;
+    std::map<size_t, int> chordPreferredStaff;
+    
+    for (const auto& group : noteGroups) {
+        for (size_t idx : group.chordIndices) {
+            beamedChordIndices.insert(idx);
+            if (group.preferredStaff != 0) {
+                chordPreferredStaff[idx] = group.preferredStaff;
+            }
+        }
+    }
+    
+    // 存储每个和弦的绘制位置（用于后续绘制符杠）
+    struct ChordPosition {
+        int x;
+        int staffTop;
+        int splitPitchUsed;
+    };
+    std::vector<ChordPosition> chordPositions(chords.size());
+
     int currentX = config.leftMargin + 100;
     int currentStaffTop = startY;
     int currentMeasure = (chordStart > 0) ? chords[chordStart].measure : 0;
     size_t currentLineIdx = startLineIdx;
 
-    // 绘制第一行谱表
-    DrawStaffAt(graphics, currentStaffTop, config);
-    DrawTrebleClefAt(graphics, currentStaffTop, config);
+    // 绘制第一行谱表（大谱表）
+    DrawGrandStaffAt(graphics, currentStaffTop, config);
+    int keyWidth = DrawGrandStaffKeySignatureAt(graphics, config.leftMargin + 55, currentStaffTop, keyFifths, config);
     if (currentPage == 0) {
-        DrawTimeSignatureAt(graphics, config.leftMargin + 55, currentStaffTop, config);
+        DrawGrandStaffTimeSignatureAt(graphics, config.leftMargin + 55 + keyWidth, currentStaffTop, config);
     }
 
     for (size_t i = chordStart; i <= chordEnd && i < chords.size(); ++i) {
         const auto& chord = chords[i];
 
         if (chord.measure > currentMeasure) {
-            DrawMeasureBarAt(graphics, currentX, currentStaffTop, config);
+            DrawGrandStaffMeasureBarAt(graphics, currentX, currentStaffTop, config);
             currentMeasure = chord.measure;
             currentX += 20;
         }
 
+        int currentSplitPitch = splitPitch;
+        if (chordPreferredStaff.count(i)) {
+            int pref = chordPreferredStaff[i];
+            if (pref == 1) currentSplitPitch = 0;    // Force Treble
+            else if (pref == 2) currentSplitPitch = 128; // Force Bass
+        }
+
+        // 记录这个和弦的绘制位置
+        chordPositions[i] = { currentX, currentStaffTop, currentSplitPitch };
+        
         int spacing = GetNoteSpacing(chord.duration);
-        DrawChordAt(graphics, currentX, currentStaffTop, chord.notes, chord.duration, config);
+        
+        // 如果这个和弦是符杠组的一部分，跳过符尾绘制
+        bool skipFlag = (beamedChordIndices.count(i) > 0);
+        DrawGrandStaffChordAt(graphics, currentX, currentStaffTop, chord.notes, chord.duration, currentSplitPitch, config, skipFlag);
         currentX += spacing;
 
         const int rightBoundary = width - config.rightMargin - 40;
@@ -295,16 +341,177 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
             currentLineIdx++;
 
             if (currentLineIdx < endLineIdx) {
-                DrawStaffAt(graphics, currentStaffTop, config);
-                DrawTrebleClefAt(graphics, currentStaffTop, config);
+                DrawGrandStaffAt(graphics, currentStaffTop, config);
+                DrawGrandStaffKeySignatureAt(graphics, config.leftMargin + 55, currentStaffTop, keyFifths, config);
             }
             currentMeasure = 0;
         }
     }
 
+    // 绘制符杠
+    for (const auto& group : noteGroups) {
+        if (group.chordIndices.empty()) continue;
+
+        // 按行分组（处理跨行的情况）
+        std::vector<std::vector<size_t>> subGroups;
+        std::vector<size_t> currentSubGroup;
+        int currentTop = -1;
+
+        for (size_t idx : group.chordIndices) {
+            // 检查索引有效性
+            if (idx >= chordPositions.size()) continue;
+            // 检查是否在当前页
+            if (idx < chordStart || idx > chordEnd) continue;
+
+            int thisTop = chordPositions[idx].staffTop;
+            if (currentTop == -1) currentTop = thisTop;
+
+            if (thisTop != currentTop) {
+                // 换行了，保存上一组
+                if (!currentSubGroup.empty()) {
+                    subGroups.push_back(currentSubGroup);
+                }
+                currentSubGroup.clear();
+                currentTop = thisTop;
+            }
+            currentSubGroup.push_back(idx);
+        }
+        // 保存最后一组
+        if (!currentSubGroup.empty()) {
+            subGroups.push_back(currentSubGroup);
+        }
+        
+        // 对每个子组分别处理
+        for (const auto& indices : subGroups) {
+            if (indices.empty()) continue;
+
+            // 如果子组只有1个音符（因换行导致落单），需要补画符尾
+            // 因为之前在主循环中，所有 group 成员都设置了 skipFlag=true
+            if (indices.size() < 2) {
+                size_t idx = indices[0];
+                const auto& chord = chords[idx];
+                const auto& pos = chordPositions[idx];
+                // 重画一次该和弦，不跳过符尾
+                DrawGrandStaffChordAt(graphics, pos.x, pos.staffTop, chord.notes, chord.duration, pos.splitPitchUsed, config, false);
+                continue;
+            }
+
+            // --- 以下是正常的符杠绘制逻辑（针对同一行的 >=2 个音符）---
+            
+            // 分别收集高音谱表和低音谱表的符干信息
+            std::vector<StemInfo> trebleStems;
+            std::vector<StemInfo> bassStems;
+            
+            std::vector<Note> allTrebleNotes; 
+            std::vector<Note> allBassNotes;
+            
+            int firstStaffTop = chordPositions[indices[0]].staffTop;
+            int trebleTop = firstStaffTop;
+            int bassTop = trebleTop + 4 * config.lineSpacing + config.grandStaffGap;
+            
+            for (size_t idx : indices) {
+                const auto& chord = chords[idx];
+                const auto& pos = chordPositions[idx];
+                int splitPitch = pos.splitPitchUsed;
+                
+                if (chord.notes.empty()) continue;
+                
+                // 将和弦里的音符分离
+                std::vector<Note> tNotes, bNotes;
+                for (const auto& note : chord.notes) {
+                    if (note.pitch >= splitPitch) tNotes.push_back(note);
+                    else bNotes.push_back(note);
+                }
+                
+                if (!tNotes.empty()) allTrebleNotes.insert(allTrebleNotes.end(), tNotes.begin(), tNotes.end());
+                if (!bNotes.empty()) allBassNotes.insert(allBassNotes.end(), bNotes.begin(), bNotes.end());
+            }
+            
+            // 重新计算方向（分别使用高音/低音谱表中线 71/50）
+            bool trebleStemUp = ShouldStemUp(allTrebleNotes, 71);
+            bool bassStemUp = ShouldStemUp(allBassNotes, 50);
+            
+            // 生成 StemInfo
+            for (size_t idx : indices) {
+                const auto& chord = chords[idx];
+                const auto& pos = chordPositions[idx];
+                int splitPitch = pos.splitPitchUsed;
+                
+                std::vector<Note> tNotes, bNotes;
+                for (const auto& note : chord.notes) {
+                    if (note.pitch >= splitPitch) tNotes.push_back(note);
+                    else bNotes.push_back(note);
+                }
+                
+                // --- 高音谱表符干 ---
+                if (!tNotes.empty()) {
+                    int noteY;
+                    if (trebleStemUp) { 
+                        int minPitch = tNotes[0].pitch;
+                        for(auto& n : tNotes) minPitch = std::min(minPitch, n.pitch);
+                        noteY = GetNoteYAt(trebleTop, minPitch, config);
+                    } else { 
+                        int maxPitch = tNotes[0].pitch;
+                        for(auto& n : tNotes) maxPitch = std::max(maxPitch, n.pitch);
+                        noteY = GetNoteYAt(trebleTop, maxPitch, config);
+                    }
+                    
+                    int stemX = trebleStemUp ? pos.x + HEAD_WIDTH / 2 - 2 : pos.x - HEAD_WIDTH / 2 + 2;
+                    int stemEndY = trebleStemUp ? noteY - STEM_LENGTH : noteY + STEM_LENGTH;
+                    trebleStems.push_back({ stemX, noteY, stemEndY, chord.duration });
+                }
+                
+                // --- 低音谱表符干 ---
+                if (!bNotes.empty()) {
+                    int noteY;
+                    if (bassStemUp) { 
+                        int minPitch = bNotes[0].pitch;
+                        for(auto& n : bNotes) minPitch = std::min(minPitch, n.pitch);
+                        noteY = GetBassNoteYAt(bassTop, minPitch, config);
+                    } else {
+                        int maxPitch = bNotes[0].pitch;
+                        for(auto& n : bNotes) maxPitch = std::max(maxPitch, n.pitch);
+                        noteY = GetBassNoteYAt(bassTop, maxPitch, config);
+                    }
+                    
+                    int stemX = bassStemUp ? pos.x + HEAD_WIDTH / 2 - 2 : pos.x - HEAD_WIDTH / 2 + 2;
+                    int stemEndY = bassStemUp ? noteY - STEM_LENGTH : noteY + STEM_LENGTH;
+                    bassStems.push_back({ stemX, noteY, stemEndY, chord.duration });
+                }
+            }
+            
+            // 绘制
+            if (trebleStems.size() >= 2) {
+                DrawBeamGroup(graphics, trebleStems, trebleStemUp, config);
+            } else if (trebleStems.size() == 1) {
+                // 如果在高音谱表拆分后只剩一个音符落单（虽然整体可能不少于2个，但分谱表后可能落单）
+                // 这种情况比较特殊，通常是因为该位置没有高音音符。
+                // 如果本来有音符但没连上，我们需要补画符尾。
+                // 简单起见，这里我们就不做那么细致的“分谱表落单补救”了，因为通常如果不成组，它本身就应该有符尾。
+                // 但因为我们前面统一 skipFlag=false 补救了整个和弦，所以这里不需要额外操作。
+                // 等等，上面 skipFlag=false 补救仅针对 indices.size()<2 的情况。
+                // 如果 indices.size() >= 2，但分到高音谱表只有 1 个？
+                // 这种情况下，我们需要给这单独的一个音符画符尾！
+                
+                // 确实，如果一个跨谱表的和弦组，高音部分只有1个音符，低音部分有3个。
+                // 低音部分会连起来，高音部分那个音符如果没有符尾就会很怪。
+                // 让我们补救一下：
+                // 既然 StemInfo 里有位置信息，我们可以调用 DrawFlagAt。
+                 DrawFlagAt(graphics, trebleStems[0].x, trebleStems[0].stemEndY, trebleStemUp, trebleStems[0].duration, config);
+            }
+
+            if (bassStems.size() >= 2) {
+                DrawBeamGroup(graphics, bassStems, bassStemUp, config);
+            } else if (bassStems.size() == 1) {
+                // 同理，低音谱表落单补救
+                DrawFlagAt(graphics, bassStems[0].x, bassStems[0].stemEndY, bassStemUp, bassStems[0].duration, config);
+            }
+        }
+    }
+
     // 最后一行绘制结束线（仅在最后一页）
     if (chordEnd >= chords.size() - 1) {
-        DrawEndBarAt(graphics, currentX, currentStaffTop, config);
+        DrawGrandStaffEndBarAt(graphics, currentX, currentStaffTop, config);
     }
 
     BitBlt(hdc, rect.left, rect.top, originalWidth, originalHeight, memDC, 0, 0, SRCCOPY);
@@ -365,6 +572,52 @@ void SheetRenderer::DrawTimeSignatureAt(Gdiplus::Graphics& g, int x, int staffTo
     g.DrawString(L"4", 1, &font, Gdiplus::PointF((float)x, (float)(staffTop + 2 * config.lineSpacing - 5)), &format, &textBrush);
 }
 
+// 绘制调号（返回调号占用的宽度）
+int SheetRenderer::DrawKeySignatureAt(Gdiplus::Graphics& g, int x, int staffTop, int fifths, const StaffConfig& config) {
+    if (fifths == 0) return 0;  // C大调/A小调无调号
+
+    const int accidentalSpacing = 10;  // 升降号之间的间距
+    int count = abs(fifths);
+    
+    // 升号在五线谱上的位置（从顶线算起的半音级偏移，0=第5线F5）
+    // 顺序：F C G D A E B（五度圈）
+    // 高音谱号中的行位置（0=第5线，正数向下，负数向上）
+    static const int sharpPositions[] = { 0, 3, -1, 2, 5, 1, 4 };  // F# C# G# D# A# E# B#
+    
+    // 降号在五线谱上的位置
+    // 顺序：B E A D G C F（五度圈反向）
+    static const int flatPositions[] = { 4, 1, 5, 2, 6, 3, 7 };   // Bb Eb Ab Db Gb Cb Fb
+
+    Gdiplus::Pen accPen(Gdiplus::Color(255, 26, 26, 26), 1.5f);
+    
+    for (int i = 0; i < count && i < 7; ++i) {
+        int posX = x + i * accidentalSpacing;
+        int linePos = (fifths > 0) ? sharpPositions[i] : flatPositions[i];
+        int posY = staffTop + linePos * (config.lineSpacing / 2);
+        
+        if (fifths > 0) {
+            // 绘制升号 #
+            g.DrawLine(&accPen, posX - 3, posY - 10, posX - 3, posY + 10);
+            g.DrawLine(&accPen, posX + 3, posY - 10, posX + 3, posY + 10);
+            Gdiplus::Pen thickPen(Gdiplus::Color(255, 26, 26, 26), 2.5f);
+            g.DrawLine(&thickPen, posX - 6, posY - 3, posX + 6, posY - 5);
+            g.DrawLine(&thickPen, posX - 6, posY + 5, posX + 6, posY + 3);
+        } else {
+            // 绘制降号 b
+            g.DrawLine(&accPen, posX, posY - 12, posX, posY + 4);
+            Gdiplus::GraphicsPath bPath;
+            Gdiplus::PointF pts[] = {
+                {(float)posX, (float)(posY + 4)}, {(float)(posX + 8), (float)(posY + 2)},
+                {(float)(posX + 8), (float)(posY - 4)}, {(float)posX, (float)(posY - 2)}
+            };
+            bPath.AddBeziers(pts, 4);
+            g.DrawPath(&accPen, &bPath);
+        }
+    }
+    
+    return count * accidentalSpacing + 5;  // 返回占用宽度
+}
+
 void SheetRenderer::DrawMeasureBarAt(Gdiplus::Graphics& g, int x, int staffTop, const StaffConfig& config) {
     Gdiplus::Pen barPen(Gdiplus::Color(255, 96, 96, 96), 1.2f);
     g.DrawLine(&barPen, x, staffTop, x, staffTop + 4 * config.lineSpacing);
@@ -376,6 +629,199 @@ void SheetRenderer::DrawEndBarAt(Gdiplus::Graphics& g, int x, int staffTop, cons
     g.DrawLine(&thinPen, x, staffTop, x, bottom);
     Gdiplus::Pen thickPen(Gdiplus::Color(255, 26, 26, 26), 3.0f);
     g.DrawLine(&thickPen, x + 6, staffTop, x + 6, bottom);
+}
+
+// ========== 大谱表绘制函数 ==========
+
+// 绘制大谱表（双五线谱 + 大括号 + 谱号）
+void SheetRenderer::DrawGrandStaffAt(Gdiplus::Graphics& g, int trebleTop, const StaffConfig& config) {
+    int bassTop = trebleTop + 4 * config.lineSpacing + config.grandStaffGap;
+    
+    // 绘制上下两个五线谱
+    DrawStaffAt(g, trebleTop, config);
+    DrawStaffAt(g, bassTop, config);
+    
+    // 绘制左侧连接线
+    Gdiplus::Pen connectPen(Gdiplus::Color(255, 26, 26, 26), 2.0f);
+    int leftX = config.leftMargin;
+    int topY = trebleTop;
+    int bottomY = bassTop + 4 * config.lineSpacing;
+    g.DrawLine(&connectPen, leftX, topY, leftX, bottomY);
+    
+    // 绘制大括号（简化版：用弧线模拟）
+    Gdiplus::Pen bracePen(Gdiplus::Color(255, 26, 26, 26), 2.5f);
+    bracePen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+    int braceX = config.leftMargin - 8;
+    int midY = (topY + bottomY) / 2;
+    
+    // 上半部分弧线
+    Gdiplus::GraphicsPath topBrace;
+    topBrace.AddBezier(
+        Gdiplus::PointF((float)braceX, (float)topY),
+        Gdiplus::PointF((float)(braceX - 12), (float)(topY + (midY - topY) / 3)),
+        Gdiplus::PointF((float)(braceX - 12), (float)(midY - (midY - topY) / 3)),
+        Gdiplus::PointF((float)(braceX - 4), (float)midY));
+    g.DrawPath(&bracePen, &topBrace);
+    
+    // 下半部分弧线
+    Gdiplus::GraphicsPath bottomBrace;
+    bottomBrace.AddBezier(
+        Gdiplus::PointF((float)(braceX - 4), (float)midY),
+        Gdiplus::PointF((float)(braceX - 12), (float)(midY + (bottomY - midY) / 3)),
+        Gdiplus::PointF((float)(braceX - 12), (float)(bottomY - (bottomY - midY) / 3)),
+        Gdiplus::PointF((float)braceX, (float)bottomY));
+    g.DrawPath(&bracePen, &bottomBrace);
+    
+    // 绘制谱号
+    DrawTrebleClefAt(g, trebleTop, config);
+    DrawBassClefAt(g, bassTop, config);
+}
+
+// 绘制低音谱号
+void SheetRenderer::DrawBassClefAt(Gdiplus::Graphics& g, int staffTop, const StaffConfig& config) {
+    const int clefX = config.leftMargin + 25;
+    const int clefY = staffTop + config.lineSpacing;  // 第4线位置
+    
+    Gdiplus::Pen clefPen(Gdiplus::Color(255, 26, 26, 26), 2.5f);
+    clefPen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+    
+    // 绘制主体曲线（类似倒置的C形）
+    Gdiplus::GraphicsPath path;
+    Gdiplus::PointF pts[] = {
+        {(float)clefX, (float)(clefY - 8)},
+        {(float)(clefX + 15), (float)(clefY - 8)},
+        {(float)(clefX + 18), (float)(clefY + 20)},
+        {(float)(clefX - 5), (float)(clefY + 28)}
+    };
+    path.AddBeziers(pts, 4);
+    g.DrawPath(&clefPen, &path);
+    
+    // 绘制两个点（在第3和第4线之间，第2和第3线之间）
+    Gdiplus::SolidBrush dotBrush(Gdiplus::Color(255, 26, 26, 26));
+    int dotX = clefX + 22;
+    int dot1Y = staffTop + config.lineSpacing / 2;     // 第4-5线之间
+    int dot2Y = staffTop + config.lineSpacing * 3 / 2; // 第3-4线之间
+    g.FillEllipse(&dotBrush, dotX - 3, dot1Y - 3, 6, 6);
+    g.FillEllipse(&dotBrush, dotX - 3, dot2Y - 3, 6, 6);
+}
+
+// 大谱表拍号
+void SheetRenderer::DrawGrandStaffTimeSignatureAt(Gdiplus::Graphics& g, int x, int trebleTop, const StaffConfig& config) {
+    int bassTop = trebleTop + 4 * config.lineSpacing + config.grandStaffGap;
+    DrawTimeSignatureAt(g, x, trebleTop, config);
+    DrawTimeSignatureAt(g, x, bassTop, config);
+}
+
+// 大谱表调号
+int SheetRenderer::DrawGrandStaffKeySignatureAt(Gdiplus::Graphics& g, int x, int trebleTop, int fifths, const StaffConfig& config) {
+    int bassTop = trebleTop + 4 * config.lineSpacing + config.grandStaffGap;
+    int width = DrawKeySignatureAt(g, x, trebleTop, fifths, config);
+    
+    // 低音谱号的调号位置需要调整（与高音谱号不同）
+    if (fifths != 0) {
+        const int accidentalSpacing = 10;
+        int count = abs(fifths);
+        
+        // 低音谱号升号位置（比高音谱号低1个八度，位置调整）
+        static const int sharpPositionsBass[] = { 2, 5, 1, 4, 7, 3, 6 };  // F# C# G# D# A# E# B#
+        // 低音谱号降号位置
+        static const int flatPositionsBass[] = { 6, 3, 7, 4, 8, 5, 9 };   // Bb Eb Ab Db Gb Cb Fb
+        
+        Gdiplus::Pen accPen(Gdiplus::Color(255, 26, 26, 26), 1.5f);
+        
+        for (int i = 0; i < count && i < 7; ++i) {
+            int posX = x + i * accidentalSpacing;
+            int linePos = (fifths > 0) ? sharpPositionsBass[i] : flatPositionsBass[i];
+            int posY = bassTop + linePos * (config.lineSpacing / 2);
+            
+            if (fifths > 0) {
+                // 绘制升号 #
+                g.DrawLine(&accPen, posX - 3, posY - 10, posX - 3, posY + 10);
+                g.DrawLine(&accPen, posX + 3, posY - 10, posX + 3, posY + 10);
+                Gdiplus::Pen thickPen(Gdiplus::Color(255, 26, 26, 26), 2.5f);
+                g.DrawLine(&thickPen, posX - 6, posY - 3, posX + 6, posY - 5);
+                g.DrawLine(&thickPen, posX - 6, posY + 5, posX + 6, posY + 3);
+            } else {
+                // 绘制降号 b
+                g.DrawLine(&accPen, posX, posY - 12, posX, posY + 4);
+                Gdiplus::GraphicsPath bPath;
+                Gdiplus::PointF pts[] = {
+                    {(float)posX, (float)(posY + 4)}, {(float)(posX + 8), (float)(posY + 2)},
+                    {(float)(posX + 8), (float)(posY - 4)}, {(float)posX, (float)(posY - 2)}
+                };
+                bPath.AddBeziers(pts, 4);
+                g.DrawPath(&accPen, &bPath);
+            }
+        }
+    }
+    return width;
+}
+
+// 大谱表小节线（贯穿两个谱表）
+void SheetRenderer::DrawGrandStaffMeasureBarAt(Gdiplus::Graphics& g, int x, int trebleTop, const StaffConfig& config) {
+    int bassBottom = trebleTop + 4 * config.lineSpacing + config.grandStaffGap + 4 * config.lineSpacing;
+    Gdiplus::Pen barPen(Gdiplus::Color(255, 96, 96, 96), 1.2f);
+    g.DrawLine(&barPen, x, trebleTop, x, bassBottom);
+}
+
+// 大谱表结束线
+void SheetRenderer::DrawGrandStaffEndBarAt(Gdiplus::Graphics& g, int x, int trebleTop, const StaffConfig& config) {
+    int bassBottom = trebleTop + 4 * config.lineSpacing + config.grandStaffGap + 4 * config.lineSpacing;
+    Gdiplus::Pen thinPen(Gdiplus::Color(255, 96, 96, 96), 1.2f);
+    g.DrawLine(&thinPen, x, trebleTop, x, bassBottom);
+    Gdiplus::Pen thickPen(Gdiplus::Color(255, 26, 26, 26), 3.0f);
+    g.DrawLine(&thickPen, x + 6, trebleTop, x + 6, bassBottom);
+}
+
+// 大谱表和弦绘制（按音高分配到上下谱表）
+void SheetRenderer::DrawGrandStaffChordAt(Gdiplus::Graphics& g, int x, int trebleTop,
+    const std::vector<Note>& notes, float duration, int splitPitch, const StaffConfig& config,
+    bool skipFlag) {
+    if (notes.empty()) return;
+    
+    int bassTop = trebleTop + 4 * config.lineSpacing + config.grandStaffGap;
+    
+    // 分离高音和低音（使用智能分界点）
+    std::vector<Note> trebleNotes, bassNotes;
+    for (const auto& note : notes) {
+        if (note.pitch >= splitPitch) {
+            trebleNotes.push_back(note);
+        } else {
+            bassNotes.push_back(note);
+        }
+    }
+    
+    // 绘制高音谱表的音符
+    if (!trebleNotes.empty()) {
+        bool isUpward = ShouldStemUp(trebleNotes, 71);
+        for (const auto& note : trebleNotes) {
+            int y = GetNoteYAt(trebleTop, note.pitch, config);
+            bool isFilled = (duration <= 0.5f);
+            DrawLedgerLinesAt(g, x, y, trebleTop, note.pitch, config);
+            DrawNoteHeadAt(g, x, y, isFilled, note.accidental, config);
+            
+            if ((isUpward && note.pitch == trebleNotes.back().pitch) ||
+                (!isUpward && note.pitch == trebleNotes.front().pitch)) {
+                DrawNoteStemAt(g, x, y, isUpward, duration, config, skipFlag);
+            }
+        }
+    }
+    
+    // 绘制低音谱表的音符
+    if (!bassNotes.empty()) {
+        bool isUpward = ShouldStemUp(bassNotes, 50);
+        for (const auto& note : bassNotes) {
+            int y = GetBassNoteYAt(bassTop, note.pitch, config);
+            bool isFilled = (duration <= 0.5f);
+            DrawLedgerLinesForBassAt(g, x, y, bassTop, note.pitch, config);
+            DrawNoteHeadAt(g, x, y, isFilled, note.accidental, config);
+            
+            if ((isUpward && note.pitch == bassNotes.back().pitch) ||
+                (!isUpward && note.pitch == bassNotes.front().pitch)) {
+                DrawNoteStemAt(g, x, y, isUpward, duration, config, skipFlag);
+            }
+        }
+    }
 }
 
 void SheetRenderer::DrawChordAt(Gdiplus::Graphics& g, int x, int staffTop,
@@ -426,6 +872,17 @@ int SheetRenderer::GetNoteYAt(int staffTop, int pitch, const StaffConfig& config
     return bottomLineY - positionDiff * (config.lineSpacing / 2);
 }
 
+// 低音谱表的音符Y坐标计算
+// 低音谱号：G2(43) 在底线，A3(57) 在顶线
+int SheetRenderer::GetBassNoteYAt(int staffTop, int pitch, const StaffConfig& config) {
+    int g2Position = PitchToStaffPosition(43);  // G2 在底线
+    int notePosition = PitchToStaffPosition(pitch);
+    
+    int positionDiff = notePosition - g2Position;
+    int bottomLineY = staffTop + 4 * config.lineSpacing;
+    return bottomLineY - positionDiff * (config.lineSpacing / 2);
+}
+
 void SheetRenderer::DrawLedgerLinesAt(Gdiplus::Graphics& g, int x, int y, int staffTop, int pitch, const StaffConfig& config) {
     Gdiplus::Pen ledgerPen(Gdiplus::Color(255, 80, 80, 80), 1.0f);
     const float lineWidth = (float)(HEAD_WIDTH + 8);
@@ -458,6 +915,36 @@ void SheetRenderer::DrawLedgerLinesAt(Gdiplus::Graphics& g, int x, int y, int st
     }
 }
 
+// 低音谱表的加线绘制
+// G2(43) 在底线，A3(57) 在顶线
+void SheetRenderer::DrawLedgerLinesForBassAt(Gdiplus::Graphics& g, int x, int y, int staffTop, int pitch, const StaffConfig& config) {
+    (void)y;  // 未使用
+    Gdiplus::Pen ledgerPen(Gdiplus::Color(255, 80, 80, 80), 1.0f);
+    const float lineWidth = (float)(HEAD_WIDTH + 8);
+    const int staffBottom = staffTop + 4 * config.lineSpacing;
+    const int halfSpacing = config.lineSpacing / 2;
+
+    int g2Pos = PitchToStaffPosition(43);  // G2 在底线
+    int a3Pos = PitchToStaffPosition(57);  // A3 在顶线
+    int notePos = PitchToStaffPosition(pitch);
+
+    // 下加线：音符低于 G2
+    if (notePos < g2Pos) {
+        for (int pos = g2Pos - 2; pos >= notePos; pos -= 2) {
+            float lineY = (float)(staffBottom + (g2Pos - pos) * halfSpacing) + 0.5f;
+            g.DrawLine(&ledgerPen, (float)x - lineWidth / 2, lineY, 
+                       (float)x + lineWidth / 2, lineY);
+        }
+    }
+    // 上加线：音符高于 A3（包括 C4=60 的中央C加线）
+    else if (notePos > a3Pos) {
+        for (int pos = a3Pos + 2; pos <= notePos; pos += 2) {
+            float lineY = (float)(staffTop - (pos - a3Pos) * halfSpacing) + 0.5f;
+            g.DrawLine(&ledgerPen, (float)x - lineWidth / 2, lineY, 
+                       (float)x + lineWidth / 2, lineY);
+        }
+    }
+}
 void SheetRenderer::DrawNoteHeadAt(Gdiplus::Graphics& g, int x, int y, bool isFilled,
     int accidental, const StaffConfig& config) {
 
@@ -485,8 +972,11 @@ void SheetRenderer::DrawNoteHeadAt(Gdiplus::Graphics& g, int x, int y, bool isFi
 }
 
 void SheetRenderer::DrawNoteStemAt(Gdiplus::Graphics& g, int x, int y, bool isUp,
-    float duration, const StaffConfig& config) {
+    float duration, const StaffConfig& config, bool skipFlag) {
     if (duration >= 1.0f) return;
+    
+    // 如果是符杠组的一部分，完全跳过符干绘制（将在 DrawBeamGroup 中绘制）
+    if (skipFlag) return;
 
     Gdiplus::Pen stemPen(Gdiplus::Color(255, 26, 26, 26), 1.5f);
     int stemX = isUp ? x + HEAD_WIDTH / 2 - 2 : x - HEAD_WIDTH / 2 + 2;
@@ -563,11 +1053,34 @@ void SheetRenderer::DrawAccidentalAt(Gdiplus::Graphics& g, int x, int y, int acc
     }
 }
 
-bool SheetRenderer::ShouldStemUp(const std::vector<Note>& notes) {
+// 确定符干方向（使用“最远音符”原则）
+bool SheetRenderer::ShouldStemUp(const std::vector<Note>& notes, int middleLinePitch) {
     if (notes.empty()) return true;
-    int avgPitch = 0;
-    for (const auto& note : notes) avgPitch += note.pitch;
-    return (avgPitch / (int)notes.size()) < 71;
+
+    int furthestPitch = -1;
+    int maxAbsDist = -1;
+
+    for (const auto& note : notes) {
+        int dist = std::abs(note.pitch - middleLinePitch);
+        if (dist > maxAbsDist) {
+            maxAbsDist = dist;
+            furthestPitch = note.pitch;
+        }
+        else if (dist == maxAbsDist) {
+            // 如果距离相等，优先选择导致符干朝下的那个音（即较高音）
+            // 规则：最远音符在中线以上 -> 符干朝下
+            if (note.pitch > middleLinePitch) {
+                furthestPitch = note.pitch;
+            }
+        }
+    }
+
+    // 中线上的音符（距离0）通常符干朝下（返回 false）
+    if (maxAbsDist == 0) return false;
+
+    // 最远音符在中线以上(>71) -> 符干朝下(false)
+    // 最远音符在中线以下(<71) -> 符干朝上(true)
+    return (furthestPitch < middleLinePitch);
 }
 
 int SheetRenderer::GetNoteSpacing(float duration) {
@@ -576,4 +1089,159 @@ int SheetRenderer::GetNoteSpacing(float duration) {
     if (duration >= 0.25f) return 36;
     if (duration >= 0.125f) return 28;
     return 22;
+}
+
+// 绘制符杠组（连接多个音符的横杠）
+void SheetRenderer::DrawBeamGroup(Gdiplus::Graphics& g,
+    const std::vector<StemInfo>& stems, bool stemUp, const StaffConfig& config) {
+    
+    if (stems.size() < 2) return;
+    
+    (void)config;  // 暂时未使用
+    
+    const float BEAM_THICKNESS = 5.0f;   // 符杠厚度
+    const float BEAM_GAP = 4.0f;         // 多层符杠间距
+    
+    Gdiplus::SolidBrush beamBrush(Gdiplus::Color(255, 26, 26, 26));
+    Gdiplus::Pen stemPen(Gdiplus::Color(255, 26, 26, 26), 1.5f);
+    
+    // 确定符杠层数（基于最短音符的时值）
+    float minDuration = 1.0f;
+    for (const auto& stem : stems) {
+        minDuration = std::min(minDuration, stem.duration);
+    }
+    
+    int beamCount = 0;
+    if (minDuration <= 0.125f) beamCount = 3;       // 三十二分音符
+    else if (minDuration <= 0.25f) beamCount = 2;   // 十六分音符
+    else if (minDuration <= 0.5f) beamCount = 1;    // 八分音符
+    
+    if (beamCount == 0) return;
+    
+    // 计算符杠的 Y 位置：使用第一个和最后一个符干的末端位置
+    int firstBeamY = stems.front().stemEndY;
+    int lastBeamY = stems.back().stemEndY;
+    int totalWidth = stems.back().x - stems.front().x;
+    
+    if (totalWidth > 0) {
+        // 1. 限制最大斜率 (Slope Damping)
+        // 标准排版中，符杠斜率不宜过大，通常限制在 0.25 - 0.5 之间
+        float slope = (float)(lastBeamY - firstBeamY) / totalWidth;
+        const float MAX_SLOPE = 0.25f;
+        
+        if (std::abs(slope) > MAX_SLOPE) {
+            // 如果斜率过大，以中心点为支点压平符杠
+            float centerX = (stems.front().x + stems.back().x) / 2.0f;
+            float centerY = (firstBeamY + lastBeamY) / 2.0f;
+            
+            slope = (slope > 0) ? MAX_SLOPE : -MAX_SLOPE;
+            
+            float halfWidth = totalWidth / 2.0f;
+            firstBeamY = (int)(centerY - slope * halfWidth);
+            lastBeamY = (int)(centerY + slope * halfWidth);
+        }
+        
+        // 2. 确保最小符干长度
+        // 检查组内每个音符的符干长度，如果过短，则整体平移符杠
+        const int MIN_STEM_LENGTH = 20; // 最小符干长度（像素）
+        int maxShiftNeeded = 0;
+        
+        for (size_t i = 0; i < stems.size(); ++i) {
+            float t = (stems.size() > 1) ? (float)i / (stems.size() - 1) : 0.0f;
+            int beamY = (int)(firstBeamY + t * (lastBeamY - firstBeamY));
+            
+            // 计算当前符干长度 (注意 Y 轴方向：向下增加)
+            int currentStemLen;
+            if (stemUp) {
+                // 符干朝上：符杠在上方 (beamY < noteY)
+                currentStemLen = stems[i].noteY - beamY;
+                if (currentStemLen < MIN_STEM_LENGTH) {
+                    // 需要向上移动符杠 (减小 beamY)
+                    maxShiftNeeded = std::max(maxShiftNeeded, MIN_STEM_LENGTH - currentStemLen);
+                }
+            } else {
+                // 符干朝下：符杠在下方 (beamY > noteY)
+                currentStemLen = beamY - stems[i].noteY;
+                if (currentStemLen < MIN_STEM_LENGTH) {
+                    // 需要向下移动符杠 (增加 beamY)
+                    maxShiftNeeded = std::max(maxShiftNeeded, MIN_STEM_LENGTH - currentStemLen);
+                }
+            }
+        }
+        
+        // 应用必要的平移
+        if (maxShiftNeeded > 0) {
+            if (stemUp) {
+                firstBeamY -= maxShiftNeeded;
+                lastBeamY -= maxShiftNeeded;
+            } else {
+                firstBeamY += maxShiftNeeded;
+                lastBeamY += maxShiftNeeded;
+            }
+        }
+    }
+    
+    // 先绘制所有符干（从音符头到符杠）
+    for (size_t i = 0; i < stems.size(); ++i) {
+        const auto& stem = stems[i];
+        
+        // 插值计算这个符干应该连接到符杠的位置
+        float t = (stems.size() > 1) ? (float)i / (stems.size() - 1) : 0.0f;
+        int beamY = (int)(firstBeamY + t * (lastBeamY - firstBeamY));
+        
+        // 绘制符干：从音符头到符杠
+        g.DrawLine(&stemPen, stem.x, stem.noteY, stem.x, beamY);
+    }
+    
+    // 绘制每一层符杠
+    for (int layer = 0; layer < beamCount; ++layer) {
+        float layerOffset = layer * (BEAM_THICKNESS + BEAM_GAP);
+        if (!stemUp) layerOffset = -layerOffset;
+        
+        // 创建符杠的四个顶点（梯形/平行四边形）
+        Gdiplus::PointF points[4];
+        float y1 = (float)firstBeamY + layerOffset;
+        float y2 = (float)lastBeamY + layerOffset;
+        
+        if (stemUp) {
+            // 符干朝上，符杠在顶部
+            points[0] = { (float)stems.front().x, y1 };
+            points[1] = { (float)stems.back().x, y2 };
+            points[2] = { (float)stems.back().x, y2 + BEAM_THICKNESS };
+            points[3] = { (float)stems.front().x, y1 + BEAM_THICKNESS };
+        } else {
+            // 符干朝下，符杠在底部
+            points[0] = { (float)stems.front().x, y1 };
+            points[1] = { (float)stems.back().x, y2 };
+            points[2] = { (float)stems.back().x, y2 - BEAM_THICKNESS };
+            points[3] = { (float)stems.front().x, y1 - BEAM_THICKNESS };
+        }
+        
+        g.FillPolygon(&beamBrush, points, 4);
+    }
+}
+// 量化时值
+void SheetRenderer::QuantizeDurations(std::vector<Chords>& chords) {
+    // 目标时值网格（仅允许：全音符、二分、四分、八分、十六分）
+    // 暂时不包含附点音符，目的是最大程度简化节奏，解决“符杠太多”的问题
+    const std::vector<float> grid = { 4.0f, 2.0f, 1.0f, 0.5f, 0.25f };
+    
+    for (auto& chord : chords) {
+        float minDiff = 1000.0f;
+        float bestDuration = 0.25f; // 默认最小为十六分音符
+        
+        // 寻找最接近的网格
+        for (float target : grid) {
+            float diff = std::abs(chord.duration - target);
+            if (diff < minDiff) {
+                minDiff = diff;
+                bestDuration = target;
+            }
+        }
+        
+        // 强制最小为 0.25 (十六分音符)，避免出现三十二分音符
+        if (bestDuration < 0.25f) bestDuration = 0.25f;
+        
+        chord.duration = bestDuration;
+    }
 }

@@ -1,8 +1,15 @@
 #pragma once
-#include <windows.h>
+#include "MidiPlayer.h"
+#include <windows.h>  // isProcessing 跨线程安全
+
+// ... (existing code, we need to be careful with replace context)
+// Better to just add the include at top and member at bottom separately.
+// Let's do include first.
 #include <vector>
 #include <string>
-#include <atomic>  // isProcessing 跨线程安全
+#include <atomic>
+
+#include "MusicData.h"
 
 // 前向声明
 struct KeySignature;
@@ -18,6 +25,7 @@ enum ControlID {
     ID_BTN_MINIMIZE = 1007,      // 最小化按钮
     ID_BTN_MAXIMIZE = 1008,      // 最大化按钮
     ID_BTN_CLOSE = 1009,         // 关闭按钮
+    ID_BTN_PLAY = 1015,          // 播放/停止按钮
     ID_BTN_PREV_PAGE = 1010,     // 上一页按钮
     ID_BTN_NEXT_PAGE = 1011,     // 下一页按钮
     ID_PAGE_LABEL = 1012,        // 页码标签
@@ -41,29 +49,6 @@ enum CustomMessage {
     WM_AUDIO_PARSED = WM_USER + 1,  // 音频解析完成
     WM_SHOW_ERROR = WM_USER + 2,    // 显示错误信息
     WM_PROGRESS = WM_USER + 3       // 进度更新
-};
-
-// 音符结构
-struct Note {
-    int pitch;       // MIDI 音高，60=C4，69=A4
-    float duration;  // 时值，0.25=十六分，0.5=八分，1.0=四分
-    int accidental;  // 升降号：0=还原，1=升号，-1=降号
-};
-
-// 和弦结构
-struct Chords {
-    std::vector<Note> notes;  // 和弦中的音
-    float duration = 0.0f;    // 持续时值
-    int measure = 0;          // 所在小节
-};
-
-// 符杠分组（用于连杆绘制）
-struct NoteGroup {
-    int startX = 0;       // 起始 X
-    int endX = 0;         // 结束 X
-    int minStemY = 0;     // 最低符干 Y
-    int maxStemY = 0;     // 最高符干 Y
-    bool isUpward = false;// 符干方向
 };
 
 class MainWindow {
@@ -122,6 +107,7 @@ private:
     float audioDuration = 0.0f;
     int detectedBPM = 0;
     std::wstring detectedKeyName;
+    int detectedKeyFifths = 0;           // 调号升降号数量（-7 到 +7）
 
     // 翻页相关
     int currentPage = 0;             // 当前页码（从0开始）
@@ -133,4 +119,6 @@ private:
     float zoomScale = 1.0f;          // 当前缩放比例
     void OnZoomChanged(int pos);     // 处理缩放滑块变化
     void UpdateZoomLabel();          // 更新缩放标签显示
+
+    MidiPlayer m_player;             // MIDI 播放器
 };

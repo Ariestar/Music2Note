@@ -65,12 +65,12 @@ MainWindow::MainWindow(HINSTANCE hInstance) : hInst(hInstance) {
         return;
     }
 
-    // 2. 创建无边框窗口（自定义标题栏）
+    // 2. 创建无边框窗口（自定义标题栏，支持调整大小和最大化）
     hwnd = CreateWindowExW(
         WS_EX_APPWINDOW,            // 任务栏显示图标
         CLASS_NAME,                 // 窗口类名
         L"音频转乐谱工具",           // 窗口标题（任务栏显示）
-        WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN, // 无边框弹出窗口
+        WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN | WS_THICKFRAME, // 支持调整大小
         100, 100,                   // 窗口位置
         WINDOW_WIDTH, WINDOW_HEIGHT,// 窗口尺寸
         NULL, NULL,                 // 父窗口/菜单句柄
@@ -118,6 +118,9 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         
         // 归一化音高范围（避免超出五线谱太多）
         chords = SheetRenderer::NormalizePitchRange(chords);
+
+        // 量化时值（强制对齐到 1/4, 1/8, 1/16 网格，解决符杠过多问题）
+        SheetRenderer::QuantizeDurations(chords);
         
         // 计算总页数并重置到第一页
         RECT sheetRect = { 0, 0, SHEET_WIDTH, SHEET_HEIGHT };
@@ -173,9 +176,9 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             WINDOW_WIDTH - 138, 0, 46, TITLEBAR_HEIGHT,
             hwnd, (HMENU)ID_BTN_MINIMIZE, hInst, NULL);
 
-        // 标题栏按钮 - 最大化（禁用）
+        // 标题栏按钮 - 最大化
         CreateWindowExW(0, L"BUTTON", L"□",
-            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             WINDOW_WIDTH - 92, 0, 46, TITLEBAR_HEIGHT,
             hwnd, (HMENU)ID_BTN_MAXIMIZE, hInst, NULL);
 
@@ -197,36 +200,42 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             CONTENT_PADDING + 155, yOffset, 140, 36,
             hwnd, (HMENU)ID_BTN_SAVE, hInst, NULL);
 
+        // 2.5. 播放/停止按钮
+        CreateWindowExW(0, L"BUTTON", L"▶ 播放",
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
+            CONTENT_PADDING + 310, yOffset, 100, 36,
+            hwnd, (HMENU)ID_BTN_PLAY, hInst, NULL);
+
         // 3. 翻页控件（右侧）
         // 上一页按钮
         CreateWindowExW(0, L"BUTTON", L"◀",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
-            CONTENT_PADDING + 320, yOffset + 4, 32, 28,
+            CONTENT_PADDING + 450, yOffset + 4, 32, 28,
             hwnd, (HMENU)ID_BTN_PREV_PAGE, hInst, NULL);
         
         // 页码标签
         CreateWindowExW(0, L"STATIC", L"1 / 1",
             WS_CHILD | WS_VISIBLE | SS_CENTER,
-            CONTENT_PADDING + 356, yOffset + 8, 60, 20,
+            CONTENT_PADDING + 486, yOffset + 8, 60, 20,
             hwnd, (HMENU)ID_PAGE_LABEL, hInst, NULL);
         
         // 下一页按钮
         CreateWindowExW(0, L"BUTTON", L"▶",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
-            CONTENT_PADDING + 420, yOffset + 4, 32, 28,
+            CONTENT_PADDING + 550, yOffset + 4, 32, 28,
             hwnd, (HMENU)ID_BTN_NEXT_PAGE, hInst, NULL);
 
         // 4. 缩放控件
         // 缩放标签
         CreateWindowExW(0, L"STATIC", L"🔍 100%",
             WS_CHILD | WS_VISIBLE | SS_CENTER,
-            CONTENT_PADDING + 480, yOffset + 6, 70, 24,
+            CONTENT_PADDING + 610, yOffset + 6, 70, 24,
             hwnd, (HMENU)ID_ZOOM_LABEL, hInst, NULL);
 
         // 缩放滑块 (50% - 200%)
         HWND hSlider = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
             WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS,
-            CONTENT_PADDING + 550, yOffset + 8, 150, 20,
+            CONTENT_PADDING + 680, yOffset + 8, 150, 20,
             hwnd, (HMENU)ID_ZOOM_SLIDER, hInst, NULL);
         SendMessageW(hSlider, TBM_SETRANGE, TRUE, MAKELPARAM(50, 200));
         SendMessageW(hSlider, TBM_SETPOS, TRUE, 100);
@@ -271,8 +280,30 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         else if (ctrlId == ID_BTN_SAVE) {
             OnSaveSheet();
         }
+        else if (ctrlId == ID_BTN_PLAY) {
+            if (m_player.IsPlaying()) {
+                m_player.Stop();
+                SetWindowTextW(GetDlgItem(hwnd, ID_BTN_PLAY), L"▶ 播放");
+            } else {
+                m_player.Play(chords, detectedBPM);
+                SetWindowTextW(GetDlgItem(hwnd, ID_BTN_PLAY), L"■ 停止");
+            }
+            InvalidateRect(GetDlgItem(hwnd, ID_BTN_PLAY), NULL, FALSE);
+        }
         else if (ctrlId == ID_BTN_MINIMIZE) {
             ShowWindow(hwnd, SW_MINIMIZE);
+        }
+        else if (ctrlId == ID_BTN_MAXIMIZE) {
+            // 切换最大化/还原状态
+            WINDOWPLACEMENT wp = { sizeof(wp) };
+            GetWindowPlacement(hwnd, &wp);
+            if (wp.showCmd == SW_MAXIMIZE) {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetWindowTextW(GetDlgItem(hwnd, ID_BTN_MAXIMIZE), L"□");
+            } else {
+                ShowWindow(hwnd, SW_MAXIMIZE);
+                SetWindowTextW(GetDlgItem(hwnd, ID_BTN_MAXIMIZE), L"❐");
+            }
         }
         else if (ctrlId == ID_BTN_CLOSE) {
             PostQuitMessage(0);
@@ -286,13 +317,32 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return 0;
     }
 
-    // 非客户区点击测试（用于窗口拖拽）
+    // 非客户区点击测试（用于窗口拖拽和边框调整大小）
     case WM_NCHITTEST: {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ScreenToClient(hwnd, &pt);
         
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        const int BORDER_WIDTH = 6;  // 边框调整区域宽度
+        
+        // 边框调整区域检测（优先于标题栏）
+        bool onLeft = pt.x < BORDER_WIDTH;
+        bool onRight = pt.x >= rc.right - BORDER_WIDTH;
+        bool onTop = pt.y < BORDER_WIDTH;
+        bool onBottom = pt.y >= rc.bottom - BORDER_WIDTH;
+        
+        if (onTop && onLeft)     return HTTOPLEFT;
+        if (onTop && onRight)    return HTTOPRIGHT;
+        if (onBottom && onLeft)  return HTBOTTOMLEFT;
+        if (onBottom && onRight) return HTBOTTOMRIGHT;
+        if (onLeft)   return HTLEFT;
+        if (onRight)  return HTRIGHT;
+        if (onTop)    return HTTOP;
+        if (onBottom) return HTBOTTOM;
+        
         // 标题栏区域（排除按钮区域）
-        if (pt.y < TITLEBAR_HEIGHT && pt.x < WINDOW_WIDTH - 138) {
+        if (pt.y < TITLEBAR_HEIGHT && pt.x < rc.right - 138) {
             return HTCAPTION;  // 允许拖拽
         }
         return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -409,6 +459,26 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             DrawRoundedButton(pDIS->hDC, pDIS->rcItem, btnText, state, true);
             return TRUE;
         }
+
+        if (pDIS->CtlID == ID_BTN_PLAY) {
+             wchar_t btnText[64] = L"";
+             GetWindowTextW(pDIS->hwndItem, btnText, 64);
+             
+             // 如果播放自然结束了，更新文字（简单的检查）
+             if (!m_player.IsPlaying() && wcscmp(btnText, L"■ 停止") == 0) {
+                 wcscpy_s(btnText, L"▶ 播放");
+                 SetWindowTextW(pDIS->hwndItem, btnText);
+             }
+
+             ButtonState state = ButtonState::Normal;
+             if (pDIS->itemState & ODS_DISABLED) state = ButtonState::Disabled;
+             else if (pDIS->itemState & ODS_SELECTED) state = ButtonState::Pressed;
+             else if (pDIS->hwndItem == hoveredButton) state = ButtonState::Hover;
+             
+             // 播放按钮使用不同颜色？暂时保持一致，圆角按钮
+             DrawRoundedButton(pDIS->hDC, pDIS->rcItem, btnText, state, true);
+             return TRUE;
+        }
         
         // 绘制乐谱区域
         if (pDIS->CtlID == ID_SHEET_AREA) {
@@ -436,6 +506,7 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             // 检查是否悬停在按钮上
             if (hChild == GetDlgItem(hwnd, ID_BTN_SELECT_AUDIO) ||
                 hChild == GetDlgItem(hwnd, ID_BTN_SAVE) ||
+                hChild == GetDlgItem(hwnd, ID_BTN_PLAY) ||
                 hChild == GetDlgItem(hwnd, ID_BTN_MINIMIZE) ||
                 hChild == GetDlgItem(hwnd, ID_BTN_MAXIMIZE) ||
                 hChild == GetDlgItem(hwnd, ID_BTN_CLOSE) ||
@@ -445,6 +516,7 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 // 功能按钮使用手型光标
                 if (hChild == GetDlgItem(hwnd, ID_BTN_SELECT_AUDIO) ||
                     hChild == GetDlgItem(hwnd, ID_BTN_SAVE) ||
+                    hChild == GetDlgItem(hwnd, ID_BTN_PLAY) ||
                     hChild == GetDlgItem(hwnd, ID_BTN_PREV_PAGE) ||
                     hChild == GetDlgItem(hwnd, ID_BTN_NEXT_PAGE)) {
                     SetCursor(LoadCursor(NULL, IDC_HAND));
@@ -559,6 +631,62 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wParam);
         OnPageChange(delta > 0 ? -1 : 1);
+        return 0;
+    }
+
+    // 窗口大小变化消息
+    case WM_SIZE: {
+        if (wParam == SIZE_MINIMIZED) return 0;
+        
+        int newWidth = LOWORD(lParam);
+        int newHeight = HIWORD(lParam);
+        
+        // 更新标题栏按钮位置
+        SetWindowPos(GetDlgItem(hwnd, ID_BTN_MINIMIZE), NULL, 
+            newWidth - 138, 0, 46, TITLEBAR_HEIGHT, SWP_NOZORDER);
+        SetWindowPos(GetDlgItem(hwnd, ID_BTN_MAXIMIZE), NULL, 
+            newWidth - 92, 0, 46, TITLEBAR_HEIGHT, SWP_NOZORDER);
+        SetWindowPos(GetDlgItem(hwnd, ID_BTN_CLOSE), NULL, 
+            newWidth - 46, 0, 46, TITLEBAR_HEIGHT, SWP_NOZORDER);
+        
+        // 计算乐谱区域新尺寸
+        int sheetWidth = newWidth - 2 * CONTENT_PADDING;
+        int sheetHeight = newHeight - TITLEBAR_HEIGHT - 50 - 10 - 28 - CONTENT_PADDING;
+        int yOffset = TITLEBAR_HEIGHT + 10;
+        
+        // 更新乐谱区域
+        SetWindowPos(GetDlgItem(hwnd, ID_SHEET_AREA), NULL,
+            CONTENT_PADDING, yOffset + 50, sheetWidth, sheetHeight, SWP_NOZORDER);
+        
+        // 更新状态栏
+        SetWindowPos(GetDlgItem(hwnd, ID_STATUSBAR), NULL,
+            CONTENT_PADDING, yOffset + 50 + sheetHeight + 10, sheetWidth, 28, SWP_NOZORDER);
+        
+        // 更新圆角区域（仅非最大化时）
+        WINDOWPLACEMENT wp = { sizeof(wp) };
+        GetWindowPlacement(hwnd, &wp);
+        if (wp.showCmd != SW_MAXIMIZE) {
+            HRGN hRgn = CreateRoundRectRgn(0, 0, newWidth + 1, newHeight + 1, 12, 12);
+            SetWindowRgn(hwnd, hRgn, TRUE);
+        } else {
+            SetWindowRgn(hwnd, NULL, TRUE);  // 最大化时取消圆角
+        }
+        
+        // 重新计算页数
+        RECT sheetRect = { 0, 0, sheetWidth, sheetHeight };
+        totalPages = SheetRenderer::CalculateTotalPages(sheetRect, chords, zoomScale);
+        if (currentPage >= totalPages) currentPage = std::max(0, totalPages - 1);
+        UpdatePageControls();
+        
+        InvalidateRect(hwnd, NULL, TRUE);
+        return 0;
+    }
+
+    // 窗口最小尺寸限制
+    case WM_GETMINMAXINFO: {
+        LPMINMAXINFO lpMMI = (LPMINMAXINFO)lParam;
+        lpMMI->ptMinTrackSize.x = 800;   // 最小宽度
+        lpMMI->ptMinTrackSize.y = 500;   // 最小高度
         return 0;
     }
 
@@ -701,6 +829,8 @@ void MainWindow::OnDropFiles(HDROP hDrop) {
 // 处理音频文件（共用逻辑）
 void MainWindow::ProcessAudioFile(const std::wstring& filePath) {
     currentFilePath = filePath;
+    m_player.Stop(); // 停止当前播放
+    SetWindowTextW(GetDlgItem(hwnd, ID_BTN_PLAY), L"▶ 播放");
     isProcessing = true;
     parseProgress = 0;
     
@@ -722,8 +852,10 @@ void MainWindow::ProcessAudioFile(const std::wstring& filePath) {
         // 更新UI：启用保存按钮，并刷新窗口
         if (hasNotes) {
             EnableWindow(GetDlgItem(hwnd, ID_BTN_SAVE), TRUE);
+            EnableWindow(GetDlgItem(hwnd, ID_BTN_PLAY), TRUE);
             // 重绘保存按钮
             InvalidateRect(GetDlgItem(hwnd, ID_BTN_SAVE), NULL, FALSE);
+            InvalidateRect(GetDlgItem(hwnd, ID_BTN_PLAY), NULL, FALSE);
         }
         PostMessageW(hwnd, WM_AUDIO_PARSED, 0, 0);
         });
@@ -751,112 +883,128 @@ std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
     detectedBPM = NoteDetector::DetectBPM(pcmData, info.sampleRate);
 
     // 4. 检测和弦
-    auto detectedChords = NoteDetector::DetectChords(pcmData, info.sampleRate);
+    auto detectedChords = NoteDetector::DetectChords(pcmData, info.sampleRate, [this](int progress) {
+        PostMessageW(hwnd, WM_PROGRESS, progress, 0);
+    });
 
     // 5. 检测调号
     KeySignature key = NoteDetector::DetectKey(detectedChords);
     detectedKeyName = key.name;
+    detectedKeyFifths = key.fifths;
 
     return detectedChords;
 }
 
-// 检测音符组的函数：根据和弦信息推导音符的五线谱位置
+// 检测音符组的函数：将连续的短音符分组用于符杠连接
 void MainWindow::DetectNoteGroups() {
     noteGroups.clear();
     if (chords.empty()) {
-        OutputDebugStringW(L"DetectNoteGroups: 和弦列表为空，无法检测音符组");
+        OutputDebugStringW(L"DetectNoteGroups: 和弦列表为空");
         return;
     }
 
-    const float EPSILON = 0.001f; // 浮点数比较精度
-    const int lineSpacing = 12;   // 与 SheetRenderer 保持一致
-    const int baseY = 4 * lineSpacing; // E4（64）位于底线
-    int noteCount = 0; // 当前音符组中的音符数量
-    NoteGroup currentGroup{};
-    bool inGroup = false; // 标记是否在一个音符组内
-    const size_t totalChords = chords.size();
-    const size_t MAX_PROCESS_CHORDS = 10000; // 限制处理的最大和弦数
-
-    // 处理进度调试信息
-    wchar_t debugMsg[256];
-    swprintf_s(debugMsg, L"DetectNoteGroups: 开始处理和弦数据，总和弦数=%zu", totalChords);
-    OutputDebugStringW(debugMsg);
-
-    for (size_t i = 0; i < totalChords && i < MAX_PROCESS_CHORDS; ++i) {
+    // 分组规则：
+    // 1. 连续的短音符（duration <= 0.5，即八分音符或更短）
+    // 2. 在同一小节内
+    // 3. 最多 4 个音符一组（一拍）
+    
+    NoteGroup currentGroup;
+    int lastMeasure = -1;
+    
+    for (size_t i = 0; i < chords.size(); ++i) {
         const Chords& chord = chords[i];
-
-        // 定期输出处理进度
-        if (i % 100 == 0) {
-            swprintf_s(debugMsg, L"DetectNoteGroups: 处理进度=%.2f%% (已处理%zu/%zu)",
-                (float)i / totalChords * 100, i, totalChords);
-            OutputDebugStringW(debugMsg);
-        }
-
-        // 和弦音符为空，表示休止符或无音符段
+        
+        // 跳过空和弦（休止符）
         if (chord.notes.empty()) {
-            if (inGroup) { // 如果之前正在一个音符组内
-                if (noteCount >= 2) noteGroups.push_back(currentGroup); // 至少包含两个音符时才认为是有效音符组
-                inGroup = false;
-                noteCount = 0;
-            }
-            continue;
-        }
-
-        // 考虑到音符持续时间为0.25秒的常见情况（四分之一音符）
-        if (fabs(chord.duration - 0.25f) < EPSILON) {
-            // 寻找当前和弦中音符的最小和最大音高
-            int minPitch = chord.notes[0].pitch;
-            int maxPitch = chord.notes[0].pitch;
-            for (const Note& note : chord.notes) {
-                minPitch = (std::min)(minPitch, note.pitch);
-                maxPitch = (std::max)(maxPitch, note.pitch);
-            }
-
-            // 使用与渲染一致的坐标：E4=底线，半音=半个线距
-            const int minStemY = baseY - (minPitch - 64) * (lineSpacing / 2);
-            const int maxStemY = baseY - (maxPitch - 64) * (lineSpacing / 2);
-            const float avgPitch = (minPitch + maxPitch) / 2.0f;
-            const bool isUpward = avgPitch < 71; // 与符干方向判断一致
-
-            if (!inGroup) { // 新的音符组开始
-                currentGroup.startX = 150 + static_cast<int>(noteCount) * 25;
-                currentGroup.endX = currentGroup.startX;
-                currentGroup.minStemY = minStemY;
-                currentGroup.maxStemY = maxStemY;
-                currentGroup.isUpward = isUpward;
-                inGroup = true;
-                noteCount = 1;
-            }
-            else { // 扩展当前音符组
-                currentGroup.endX = 150 + static_cast<int>(noteCount) * 25;
-                currentGroup.minStemY = (std::min)(currentGroup.minStemY, minStemY);
-                currentGroup.maxStemY = (std::max)(currentGroup.maxStemY, maxStemY);
-                noteCount++;
-
-                // 每增加一个音符就判断一次是否满足提取条件
-                if (noteCount >= 4) {
-                    noteGroups.push_back(currentGroup);
-                    inGroup = false;
-                    noteCount = 0;
-                }
-            }
-        }
-        else { // 处理不规则的音符持续时间，可能是延音或其它情况
-            if (inGroup && noteCount >= 2) {
+            // 保存当前组
+            if (currentGroup.chordIndices.size() >= 2) {
                 noteGroups.push_back(currentGroup);
             }
-            inGroup = false;
-            noteCount = 0;
+            currentGroup = NoteGroup{};
+            lastMeasure = -1;
+            continue;
         }
+        
+        // 判断是否应该开始新组
+        bool shouldStartNewGroup = false;
+        
+        // 条件1：时值太长（四分音符或更长不需要符杠）
+        if (chord.duration > 0.5f) {
+            shouldStartNewGroup = true;
+        }
+        // 条件2：小节变化
+        else if (lastMeasure >= 0 && chord.measure != lastMeasure) {
+            shouldStartNewGroup = true;
+        }
+        // 条件3：当前组已满（4个音符）
+        else if (currentGroup.chordIndices.size() >= 4) {
+            shouldStartNewGroup = true;
+        }
+        // 条件4：当前组为空
+        else if (currentGroup.chordIndices.empty()) {
+            shouldStartNewGroup = false;  // 开始第一个
+        }
+        
+        // 保存之前的组并开始新组
+        if (shouldStartNewGroup && !currentGroup.chordIndices.empty()) {
+            if (currentGroup.chordIndices.size() >= 2) {
+                // 计算该组的平均音高和音域
+                long totalPitch = 0;
+                int count = 0;
+                int minP = 127, maxP = 0;
+                for (size_t idx : currentGroup.chordIndices) {
+                    for (const auto& note : chords[idx].notes) {
+                        totalPitch += note.pitch;
+                        count++;
+                        if (note.pitch < minP) minP = note.pitch;
+                        if (note.pitch > maxP) maxP = note.pitch;
+                    }
+                }
+                if (count > 0) {
+                    float avg = (float)totalPitch / count;
+                    // 如果跨度过大（> 1.5 八度），则保持 Auto (0)
+                    if (maxP - minP > 18) currentGroup.preferredStaff = 0; 
+                    else currentGroup.preferredStaff = (avg >= 58) ? 1 : 2; // 58(Bb3)及以上倾向于高音谱表
+                }
+                noteGroups.push_back(currentGroup);
+            }
+            currentGroup = NoteGroup{};
+        }
+        
+        // 只有短音符才加入组
+        if (chord.duration <= 0.5f && !chord.notes.empty()) {
+            currentGroup.chordIndices.push_back(i);
+            currentGroup.duration = chord.duration;
+            currentGroup.measure = chord.measure;
+            // stemUp direction is just a hint, will be recalculated
+        }
+        
+        lastMeasure = chord.measure;
     }
-
-    // 处理结束后，输出检测到的音符组数量
-    if (inGroup && noteCount >= 2) {
+    
+    // 保存最后一组
+    if (currentGroup.chordIndices.size() >= 2) {
+        long totalPitch = 0;
+        int count = 0;
+        int minP = 127, maxP = 0;
+        for (size_t idx : currentGroup.chordIndices) {
+            for (const auto& note : chords[idx].notes) {
+                totalPitch += note.pitch;
+                count++;
+                if (note.pitch < minP) minP = note.pitch;
+                if (note.pitch > maxP) maxP = note.pitch;
+            }
+        }
+        if (count > 0) {
+            float avg = (float)totalPitch / count;
+            if (maxP - minP > 18) currentGroup.preferredStaff = 0; 
+            else currentGroup.preferredStaff = (avg >= 58) ? 1 : 2;
+        }
         noteGroups.push_back(currentGroup);
     }
 
-    swprintf_s(debugMsg, L"DetectNoteGroups: 检测完成，音符组数量=%zu，处理的和弦数=%zu",
-        noteGroups.size(), (std::min)(totalChords, MAX_PROCESS_CHORDS));
+    wchar_t debugMsg[256];
+    swprintf_s(debugMsg, L"DetectNoteGroups: 检测到 %zu 个符杠组", noteGroups.size());
     OutputDebugStringW(debugMsg);
 }
 
@@ -900,7 +1048,7 @@ bool MainWindow::SaveSheetToImage(const std::wstring& filePath, ImageFormat form
     DeleteObject(whiteBrush);
     
     // 绘制乐谱
-    SheetRenderer::Draw(memDC, drawRect, this->chords, this->noteGroups);
+    SheetRenderer::Draw(memDC, drawRect, this->chords, this->noteGroups, 0, 1.0f, this->detectedKeyFifths);
     GdiFlush();
     
     bool success = false;
@@ -1167,8 +1315,8 @@ void MainWindow::DrawSheetArea(HDC hdc, const RECT& rc) {
     RECT contentRect = { rc.left + 4, rc.top + 4, rc.right - 4, rc.bottom - 4 };
 
     if (hasNotes && !isProcessing) {
-        // 绘制乐谱（按页绘制，带缩放）
-        SheetRenderer::Draw(hdc, contentRect, chords, noteGroups, currentPage, zoomScale);
+        // 绘制乐谱（按页绘制，带缩放，带调号）
+        SheetRenderer::Draw(hdc, contentRect, chords, noteGroups, currentPage, zoomScale, detectedKeyFifths);
     }
     else if (!hasNotes && !isProcessing) {
         // 显示提示文字

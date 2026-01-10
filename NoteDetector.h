@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <complex>
 #include <string>
+#include <functional>
 #include "MainWindow.h"
 
 // FFT 复数类型定义
@@ -18,7 +19,7 @@ struct KeySignature {
 class NoteDetector {
 public:
     // 检测和弦序列
-    static std::vector<Chords> DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate);
+    static std::vector<Chords> DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, std::function<void(int)> progressCallback = nullptr);
 
     // 检测调号（基于 Krumhansl-Schmuckler 算法）
     static KeySignature DetectKey(const std::vector<Chords>& chords);
@@ -59,6 +60,9 @@ private:
 
     // 计算短时能量
     static std::vector<float> CalculateEnergy(const std::vector<int16_t>& pcmData, size_t frameSize);
+
+    // 计算 Onset Detection Function (ODF) 曲线
+    static std::vector<float> ComputeODF(const std::vector<int16_t>& pcmData, uint32_t sampleRate, size_t hopSize = 0);
 
     // 计算谱通量（用于 onset 检测）
     static std::vector<float> CalculateSpectralFlux(const std::vector<Complex>& spectrum1,

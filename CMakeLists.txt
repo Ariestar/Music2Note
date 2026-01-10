@@ -11,6 +11,8 @@ add_executable(WindowsMusicToNote WIN32
   AudioParser.cpp
   NoteDetector.cpp
   SheetRenderer.cpp
+  MidiPlayer.cpp
+  AquilaFft.cpp
   app.rc  # 资源文件（包含 manifest）
 )
 
@@ -40,5 +42,6 @@ target_link_libraries(WindowsMusicToNote PRIVATE
   comdlg32
   comctl32   # 现代控件样式
   gdiplus    # GDI+ 抗锯齿绘制
+  winmm      # Windows Multimedia API (MIDI)
 )
 
