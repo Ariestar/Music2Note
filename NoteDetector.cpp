@@ -696,7 +696,7 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
     }
     if (preset == DetectionPreset::PolyphonicStable) {
         t.polyphonic = true;
-        t.polyMaxNotes = 4;
+        t.polyMaxNotes = 6;
         t.polySplitPitch = 60;
         t.boundaryMinIntervalSec = 0.03f;
         t.boundaryMinIntervalBeatFraction = 0.125f;
@@ -705,11 +705,21 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.polyPeakNoiseMul = 6.0f;
         t.polyPeakSnrMin = 8.0f;
         t.polyPeakNeighborRatio = 1.20f;
+        t.noteMinRmsFactor = 1.05f;
+        t.noteLongSec = 0.06f;
+        t.polySecondMinScoreRatio = 0.60f;
+        t.polySecondMinVoicedRatio = 0.33f;
+        t.polySecondMinCountRatio = 0.65f;
+        t.polyEnableSecondVoice = false;
+        t.polySecondConsonantOnly = true;
+        t.polySecondMaxInterval = 19;
+        t.hardSplitMinOnsetStrength = 0.28f;
+        t.hardSplitEnergyDelta = 0.08f;
     }
     if (preset == DetectionPreset::PolyphonicSensitive) {
         t = TuningForPreset(DetectionPreset::Sensitive);
         t.polyphonic = true;
-        t.polyMaxNotes = 5;
+        t.polyMaxNotes = 7;
         t.polySplitPitch = 60;
         t.boundaryMinIntervalSec = 0.02f;
         t.boundaryMinIntervalBeatFraction = 0.125f;
@@ -718,6 +728,14 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.polyPeakNoiseMul = 5.0f;
         t.polyPeakSnrMin = 6.5f;
         t.polyPeakNeighborRatio = 1.15f;
+        t.noteMinRmsFactor = 1.00f;
+        t.noteLongSec = 0.05f;
+        t.polySecondMinScoreRatio = 0.50f;
+        t.polySecondMinVoicedRatio = 0.28f;
+        t.polySecondMinCountRatio = 0.58f;
+        t.polyEnableSecondVoice = true;
+        t.polySecondConsonantOnly = true;
+        t.polySecondMaxInterval = 24;
     }
     return t;
 }
@@ -735,7 +753,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     std::vector<Chords> detectedChords;
     if (pcmData.empty()) return detectedChords;
 
-    const size_t frameSize = tuning.polyphonic ? 2048 : FFT_SIZE_PITCH;
+    const size_t frameSize = FFT_SIZE_PITCH;
     const size_t hopSize = tuning.polyphonic ? 256 : HOP_SIZE_PITCH;
     if (hopSize == 0 || pcmData.size() < frameSize) return detectedChords;
 
@@ -910,8 +928,12 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         auto& fftPitch = (frameSize == 2048) ? fft2048 : fft4096;
         auto spectrum = fftPitch.fft(inputSignal.data());
 
+        std::vector<double> mag(frameSize / 2, 0.0);
         double noiseFloor = 0.0;
-        for (size_t i = 1; i < frameSize / 2; ++i) noiseFloor += std::abs(spectrum[i]);
+        for (size_t i = 1; i < frameSize / 2; ++i) {
+            mag[i] = std::abs(spectrum[i]);
+            noiseFloor += mag[i];
+        }
         noiseFloor /= (frameSize / 2 - 1);
 
         size_t minBin = static_cast<size_t>(MIN_FREQ * frameSize / sampleRate);
@@ -935,14 +957,14 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         double flatness = (arithMean > 1e-12) ? (geoMean / arithMean) : 1.0;
         if (flatness > tuning.polyFlatnessMax) return {};
 
-        std::unordered_map<int, float> bestMagByMidi;
-        bestMagByMidi.reserve(16);
+        std::unordered_map<int, float> bestScoreByMidi;
+        bestScoreByMidi.reserve(24);
 
         double peakThreshold = noiseFloor * static_cast<double>(tuning.polyPeakNoiseMul);
         for (size_t i = minBin + 1; i + 1 <= maxBin; ++i) {
-            double prevMag = std::abs(spectrum[i - 1]);
-            double curMag = std::abs(spectrum[i]);
-            double nextMag = std::abs(spectrum[i + 1]);
+            double prevMag = mag[i - 1];
+            double curMag = mag[i];
+            double nextMag = mag[i + 1];
             if (curMag <= peakThreshold) continue;
             if (curMag < prevMag || curMag < nextMag) continue;
             if (curMag == prevMag && curMag == nextMag) continue;
@@ -958,15 +980,23 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
             int midi = FrequencyToPitch(static_cast<float>(freq));
             if (midi <= 0) continue;
 
-            float mag = static_cast<float>(curMag);
-            auto it = bestMagByMidi.find(midi);
-            if (it == bestMagByMidi.end()) bestMagByMidi.emplace(midi, mag);
-            else if (mag > it->second) it->second = mag;
+            double score = 0.0;
+            for (int k = 1; k <= 5; ++k) {
+                size_t hk = static_cast<size_t>(std::llround(realBin * static_cast<double>(k)));
+                if (hk >= mag.size()) break;
+                score += mag[hk] / static_cast<double>(k);
+            }
+            score *= (1.0 + 0.15 * snr);
+
+            float fscore = static_cast<float>(score);
+            auto it = bestScoreByMidi.find(midi);
+            if (it == bestScoreByMidi.end()) bestScoreByMidi.emplace(midi, fscore);
+            else if (fscore > it->second) it->second = fscore;
         }
 
         std::vector<std::pair<int, float>> out;
-        out.reserve(bestMagByMidi.size());
-        for (const auto& kv : bestMagByMidi) out.push_back({ kv.first, kv.second });
+        out.reserve(bestScoreByMidi.size());
+        for (const auto& kv : bestScoreByMidi) out.push_back({ kv.first, kv.second });
         std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
         if (out.size() > static_cast<size_t>((std::max)(1, tuning.polyMaxNotes))) out.resize(static_cast<size_t>((std::max)(1, tuning.polyMaxNotes)));
         return out;
@@ -989,40 +1019,78 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     };
 
     std::vector<int> midiTrack;
-    std::vector<int> lowTrack;
-    std::vector<int> highTrack;
+    std::vector<int> low1Track;
+    std::vector<int> low2Track;
+    std::vector<int> high1Track;
+    std::vector<int> high2Track;
     midiTrack.reserve(frameRmsTrack.size());
     if (tuning.polyphonic) {
-        lowTrack.reserve(frameRmsTrack.size());
-        highTrack.reserve(frameRmsTrack.size());
+        low1Track.reserve(frameRmsTrack.size());
+        low2Track.reserve(frameRmsTrack.size());
+        high1Track.reserve(frameRmsTrack.size());
+        high2Track.reserve(frameRmsTrack.size());
     }
 
     for (size_t i = 0; i < frameRmsTrack.size(); ++i) {
         size_t startSample = i * hopSize;
         int midi = 0;
-        int lowMidi = 0;
-        int highMidi = 0;
+        int low1 = 0;
+        int low2 = 0;
+        int high1 = 0;
+        int high2 = 0;
         if (frameRmsTrack[i] > energyGate) {
             if (tuning.polyphonic) {
                 auto cands = extractPolyPitches(pcmData.data() + startSample);
-                float bestLowMag = -1.0f;
-                float bestHighMag = -1.0f;
+                float low1Score = 0.0f, low2Score = 0.0f, high1Score = 0.0f, high2Score = 0.0f;
+                auto isConsonant = [&](int a, int b) -> bool {
+                    int diff = std::abs(a - b);
+                    if (diff > tuning.polySecondMaxInterval) return false;
+                    int m = diff % 12;
+                    return m == 0 || m == 3 || m == 4 || m == 7 || m == 8 || m == 9;
+                };
                 for (const auto& kv : cands) {
                     int p = kv.first;
-                    float mag = kv.second;
+                    float score = kv.second;
                     if (p < tuning.polySplitPitch) {
-                        if (mag > bestLowMag) {
-                            bestLowMag = mag;
-                            lowMidi = p;
+                        if (low1 == 0) {
+                            low1 = p;
+                            low1Score = score;
+                        } else if (tuning.polyEnableSecondVoice && low2 == 0 && p != low1 &&
+                            score >= low1Score * tuning.polySecondMinScoreRatio &&
+                            (!tuning.polySecondConsonantOnly || isConsonant(low1, p))) {
+                            low2 = p;
+                            low2Score = score;
                         }
                     } else {
-                        if (mag > bestHighMag) {
-                            bestHighMag = mag;
-                            highMidi = p;
+                        if (high1 == 0) {
+                            high1 = p;
+                            high1Score = score;
+                        } else if (tuning.polyEnableSecondVoice && high2 == 0 && p != high1 &&
+                            score >= high1Score * tuning.polySecondMinScoreRatio &&
+                            (!tuning.polySecondConsonantOnly || isConsonant(high1, p))) {
+                            high2 = p;
+                            high2Score = score;
                         }
                     }
+                    if (tuning.polyEnableSecondVoice) {
+                        if (low1 && low2 && high1 && high2) break;
+                    } else {
+                        if (low1 && high1) break;
+                    }
                 }
-                midi = (highMidi > 0) ? highMidi : lowMidi;
+                midi = (high1 > 0) ? high1 : low1;
+                if (cands.size() <= 1) {
+                    float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate);
+                    int yinPitch = FrequencyToPitch(pitchFreq);
+                    if (yinPitch > 0) {
+                        if (yinPitch >= tuning.polySplitPitch) {
+                            high1 = yinPitch;
+                        } else {
+                            low1 = yinPitch;
+                        }
+                        midi = yinPitch;
+                    }
+                }
                 if (midi == 0) {
                     float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate);
                     int p = FrequencyToPitch(pitchFreq);
@@ -1046,8 +1114,10 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         }
         midiTrack.push_back(midi);
         if (tuning.polyphonic) {
-            lowTrack.push_back(lowMidi);
-            highTrack.push_back(highMidi);
+            low1Track.push_back(low1);
+            low2Track.push_back(low2);
+            high1Track.push_back(high1);
+            high2Track.push_back(high2);
         }
 
         if (progressCallback) {
@@ -1119,11 +1189,23 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     std::vector<int> midiStable = stableFilter(medianFilterNonZero(midiTrack));
     std::vector<int> lowStable;
     std::vector<int> highStable;
+    std::vector<int> low2Stable;
+    std::vector<int> high2Stable;
     if (tuning.polyphonic) {
-        lowStable = stableFilter(medianFilterNonZero(lowTrack));
-        highStable = stableFilter(medianFilterNonZero(highTrack));
-        if (lowStable.size() != midiStable.size()) lowStable.assign(midiStable.size(), 0);
-        if (highStable.size() != midiStable.size()) highStable.assign(midiStable.size(), 0);
+        std::vector<int> low1Stable = stableFilter(medianFilterNonZero(low1Track));
+        std::vector<int> low2StableLocal = stableFilter(medianFilterNonZero(low2Track));
+        std::vector<int> high1Stable = stableFilter(medianFilterNonZero(high1Track));
+        std::vector<int> high2StableLocal = stableFilter(medianFilterNonZero(high2Track));
+
+        if (low1Stable.size() != midiStable.size()) low1Stable.assign(midiStable.size(), 0);
+        if (low2StableLocal.size() != midiStable.size()) low2StableLocal.assign(midiStable.size(), 0);
+        if (high1Stable.size() != midiStable.size()) high1Stable.assign(midiStable.size(), 0);
+        if (high2StableLocal.size() != midiStable.size()) high2StableLocal.assign(midiStable.size(), 0);
+
+        lowStable = std::move(low1Stable);
+        highStable = std::move(high1Stable);
+        low2Stable = std::move(low2StableLocal);
+        high2Stable = std::move(high2StableLocal);
     }
 
     auto detectOnsetsWithStrength = [&]() -> std::vector<std::pair<float, float>> {
@@ -1205,7 +1287,8 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     for (size_t i = 1; i < midiStable.size(); ++i) {
         bool changed = (midiStable[i] != midiStable[i - 1]);
         if (tuning.polyphonic) {
-            changed = changed || (lowStable[i] != lowStable[i - 1]) || (highStable[i] != highStable[i - 1]);
+            changed = changed || (lowStable[i] != lowStable[i - 1]) || (highStable[i] != highStable[i - 1]) ||
+                (low2Stable[i] != low2Stable[i - 1]) || (high2Stable[i] != high2Stable[i - 1]);
         }
         if (changed) pitchBoundaries.push_back(i);
     }
@@ -1496,7 +1579,9 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
     int lastMidi = 0;
     int lastLowMidi = 0;
+    int lastLow2Midi = 0;
     int lastHighMidi = 0;
+    int lastHigh2Midi = 0;
     const float beatsPerMeasure = 4.0f;
     float accumulatedBeats = 0.0f;
 
@@ -1516,7 +1601,9 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
         std::map<int, int> counts;
         std::map<int, int> countsLow;
+        std::map<int, int> countsLow2;
         std::map<int, int> countsHigh;
+        std::map<int, int> countsHigh2;
         int totalFrames = static_cast<int>(endFrame - startFrame);
         float segRmsSum = 0.0f;
         int segRmsN = 0;
@@ -1528,6 +1615,12 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                 int hi = highStable[i];
                 if (lo > 0) countsLow[lo]++;
                 if (hi > 0) countsHigh[hi]++;
+                if (tuning.polyEnableSecondVoice) {
+                    int lo2 = low2Stable[i];
+                    int hi2 = high2Stable[i];
+                    if (lo2 > 0) countsLow2[lo2]++;
+                    if (hi2 > 0) countsHigh2[hi2]++;
+                }
             }
             if (i < frameRmsTrack.size()) {
                 segRmsSum += frameRmsTrack[i];
@@ -1555,6 +1648,10 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         int bestCountHigh = 0;
         int chosenLow = tuning.polyphonic ? chooseMode(countsLow, bestCountLow) : 0;
         int chosenHigh = tuning.polyphonic ? chooseMode(countsHigh, bestCountHigh) : 0;
+        int bestCountLow2 = 0;
+        int bestCountHigh2 = 0;
+        int chosenLow2 = (tuning.polyphonic && tuning.polyEnableSecondVoice) ? chooseMode(countsLow2, bestCountLow2) : 0;
+        int chosenHigh2 = (tuning.polyphonic && tuning.polyEnableSecondVoice) ? chooseMode(countsHigh2, bestCountHigh2) : 0;
 
         int minCount = (std::max)(1, totalFrames / 5);
         float segRmsMean = (segRmsN > 0) ? (segRmsSum / static_cast<float>(segRmsN)) : 0.0f;
@@ -1565,6 +1662,12 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         float voicedRatioHigh = (totalFrames > 0) ? static_cast<float>(bestCountHigh) / static_cast<float>(totalFrames) : 0.0f;
         bool hasLow = tuning.polyphonic && (bestCountLow >= minCount) && (voicedRatioLow >= 0.20f) && loudEnough;
         bool hasHigh = tuning.polyphonic && (bestCountHigh >= minCount) && (voicedRatioHigh >= 0.20f) && loudEnough;
+        float voicedRatioLow2 = (totalFrames > 0) ? static_cast<float>(bestCountLow2) / static_cast<float>(totalFrames) : 0.0f;
+        float voicedRatioHigh2 = (totalFrames > 0) ? static_cast<float>(bestCountHigh2) / static_cast<float>(totalFrames) : 0.0f;
+        bool hasLow2 = (tuning.polyphonic && tuning.polyEnableSecondVoice) && (bestCountLow2 >= minCount) && (voicedRatioLow2 >= tuning.polySecondMinVoicedRatio) && loudEnough &&
+            (bestCountLow > 0 ? (static_cast<float>(bestCountLow2) >= static_cast<float>(bestCountLow) * tuning.polySecondMinCountRatio) : true);
+        bool hasHigh2 = (tuning.polyphonic && tuning.polyEnableSecondVoice) && (bestCountHigh2 >= minCount) && (voicedRatioHigh2 >= tuning.polySecondMinVoicedRatio) && loudEnough &&
+            (bestCountHigh > 0 ? (static_cast<float>(bestCountHigh2) >= static_cast<float>(bestCountHigh) * tuning.polySecondMinCountRatio) : true);
 
         Chords chord;
         chord.duration = durationBeats;
@@ -1583,6 +1686,12 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         if (tuning.polyphonic) {
             if (hasLow && chosenLow > 0) pushNote(lastLowMidi, chosenLow);
             if (hasHigh && chosenHigh > 0 && chosenHigh != chosenLow) pushNote(lastHighMidi, chosenHigh);
+            if (hasLow2 && chosenLow2 > 0 && chosenLow2 != chosenLow) {
+                if (std::abs(chosenLow2 - chosenLow) >= 2) pushNote(lastLow2Midi, chosenLow2);
+            }
+            if (hasHigh2 && chosenHigh2 > 0 && chosenHigh2 != chosenHigh && chosenHigh2 != chosenLow) {
+                if (std::abs(chosenHigh2 - chosenHigh) >= 2) pushNote(lastHigh2Midi, chosenHigh2);
+            }
             if (chord.notes.empty() && hasNote) pushNote(lastMidi, chosenMidi);
             std::sort(chord.notes.begin(), chord.notes.end(), [](const Note& a, const Note& b) { return a.pitch < b.pitch; });
         } else {
@@ -1674,6 +1783,69 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         for (auto& c : merged) {
             c.measure = static_cast<int>(accumulatedBeats / beatsPerMeasure);
             accumulatedBeats += c.duration;
+        }
+
+        if (tuning.polyphonic && !merged.empty()) {
+            auto hasSimilarInChord = [&](const Chords& c, int pitch, bool lowSide) -> bool {
+                for (const auto& n : c.notes) {
+                    if ((n.pitch < tuning.polySplitPitch) != lowSide) continue;
+                    if (std::abs(n.pitch - pitch) <= 1) return true;
+                }
+                return false;
+            };
+
+            auto isSupported = [&](size_t idx, int pitch, bool lowSide) -> bool {
+                if (pitch <= 0) return false;
+                if (idx > 0 && hasSimilarInChord(merged[idx - 1], pitch, lowSide)) return true;
+                if (idx + 1 < merged.size() && hasSimilarInChord(merged[idx + 1], pitch, lowSide)) return true;
+                return false;
+            };
+
+            auto onsetEvidenceStrong = [&](size_t startFrame) -> bool {
+                bool isOnset = onsetBoundarySet.find(startFrame) != onsetBoundarySet.end();
+                if (!isOnset) return false;
+                float onsetStrength = 0.0f;
+                auto it = onsetBoundaryStrength.find(startFrame);
+                if (it != onsetBoundaryStrength.end()) onsetStrength = it->second;
+                float energyDelta = energyDeltaAtFrame(startFrame);
+                return (onsetStrength >= tuning.hardSplitMinOnsetStrength) && (energyDelta >= tuning.hardSplitEnergyDelta);
+            };
+
+            for (size_t i = 0; i < merged.size(); ++i) {
+                auto& c = merged[i];
+                if (c.notes.empty()) continue;
+
+                int bestLow = 0;
+                int bestHigh = 0;
+                for (const auto& n : c.notes) {
+                    if (n.pitch < tuning.polySplitPitch) {
+                        if (bestLow == 0 || n.pitch < bestLow) bestLow = n.pitch;
+                    } else {
+                        if (bestHigh == 0 || n.pitch > bestHigh) bestHigh = n.pitch;
+                    }
+                }
+
+                size_t startFrame = (i < mergedStarts.size()) ? mergedStarts[i] : 0;
+                bool strongOnset = onsetEvidenceStrong(startFrame);
+                float shortLimit = (std::max)(0.125f, tuning.gridStepBeats);
+
+                std::vector<Note> kept;
+                kept.reserve(2);
+                auto keepIfValid = [&](int pitch, bool lowSide) {
+                    if (pitch <= 0) return;
+                    bool supported = isSupported(i, pitch, lowSide);
+                    if (!supported && c.duration <= shortLimit && !strongOnset) return;
+                    Note n;
+                    n.pitch = pitch;
+                    n.duration = c.duration;
+                    n.accidental = 0;
+                    kept.push_back(n);
+                };
+
+                keepIfValid(bestLow, true);
+                keepIfValid(bestHigh, false);
+                c.notes = std::move(kept);
+            }
         }
 
         detectedChords = std::move(merged);

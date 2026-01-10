@@ -1,5 +1,7 @@
 # 构建目录
 build/
+build-*/
+build*/
 out/
 cmake-build-*/
 

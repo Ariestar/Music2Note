@@ -39,6 +39,12 @@ struct DetectionTuning {
     float polyPeakNoiseMul = 7.0f;
     float polyPeakSnrMin = 10.0f;
     float polyPeakNeighborRatio = 1.25f;
+    float polySecondMinScoreRatio = 0.55f;
+    float polySecondMinVoicedRatio = 0.30f;
+    float polySecondMinCountRatio = 0.60f;
+    bool polyEnableSecondVoice = false;
+    bool polySecondConsonantOnly = true;
+    int polySecondMaxInterval = 24;
 };
 
 class NoteDetector {

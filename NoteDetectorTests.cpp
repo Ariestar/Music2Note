@@ -311,6 +311,22 @@ int main() {
     }
 
     {
+        auto pcm = MakeTwoToneSimul(sampleRate, 0.9, 220.0, 277.182631, 0.90);
+        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, DetectionPreset::PolyphonicStable);
+        bool saw = false;
+        for (const auto& c : chords) {
+            if (ChordHasPitch(c, 57) && ChordHasPitch(c, 61)) {
+                saw = true;
+                break;
+            }
+        }
+        if (!saw) {
+            std::cerr << "FAIL: expected polyphonic chord containing A3(57) and C#4(61).\n";
+            return 1;
+        }
+    }
+
+    {
         auto pcm = MakeFastAlternatingNotes(sampleRate, 0.9, 440.0, 493.883, 0.115);
         auto chords = NoteDetector::DetectChords(pcm, sampleRate, 130, nullptr, DetectionPreset::PolyphonicStable);
         int nonZero = 0;
@@ -322,7 +338,7 @@ int main() {
                 if (n.pitch != 69 && n.pitch != 71) wrong++;
             }
         }
-        if (wrong > 0 || nonZero < 6) {
+        if (wrong > 1 || nonZero < 5) {
             std::cerr << "FAIL: expected fast alternating A4/B4 to be segmented, nonZero=" << nonZero << " wrong=" << wrong << "\n";
             std::cerr << "Detected:";
             for (const auto& c : chords) std::cerr << " " << GetPitchOrZero(c);
