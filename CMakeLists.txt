@@ -1,9 +1,46 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(WindowsMusicToNote LANGUAGES CXX)
+project(WindowsMusicToNote LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# aubio library (minimal build - only tempo/beat tracking)
+set(AUBIO_SOURCES
+  aubio/src/fvec.c
+  aubio/src/cvec.c
+  aubio/src/lvec.c
+  aubio/src/fmat.c
+  aubio/src/mathutils.c
+  aubio/src/musicutils.c
+  aubio/src/vecutils.c
+  aubio/src/temporal/filter.c
+  aubio/src/temporal/biquad.c
+  aubio/src/spectral/fft.c
+  aubio/src/spectral/phasevoc.c
+  aubio/src/spectral/specdesc.c
+  aubio/src/spectral/ooura_fft8g.c
+  aubio/src/spectral/statistics.c
+  aubio/src/onset/onset.c
+  aubio/src/onset/peakpicker.c
+  aubio/src/tempo/tempo.c
+  aubio/src/tempo/beattracking.c
+  aubio/src/utils/log.c
+  aubio/src/utils/hist.c
+  aubio/src/utils/scale.c
+)
+
+add_library(aubio STATIC ${AUBIO_SOURCES})
+target_include_directories(aubio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/aubio/src)
+target_compile_definitions(aubio PRIVATE 
+  HAVE_C99_VARARGS_MACROS
+  HAVE_STDLIB_H
+  HAVE_STDIO_H
+  HAVE_MATH_H
+  HAVE_STRING_H
+  HAVE_LIMITS_H
+  HAVE_STDARG_H
+)
 
 add_executable(WindowsMusicToNote WIN32
   main.cpp
@@ -43,6 +80,7 @@ target_link_libraries(WindowsMusicToNote PRIVATE
   comctl32   # 现代控件样式
   gdiplus    # GDI+ 抗锯齿绘制
   winmm      # Windows Multimedia API (MIDI)
+  aubio
 )
 
 add_executable(NoteDetectorTests
@@ -68,3 +106,5 @@ endif()
 
 enable_testing()
 add_test(NAME NoteDetectorTests COMMAND NoteDetectorTests)
+
+target_link_libraries(NoteDetectorTests PRIVATE aubio)

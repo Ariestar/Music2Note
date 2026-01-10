@@ -5,6 +5,9 @@
 #include <utility>
 #include "MainWindow.h"
 
+struct BeatInfo;
+
+
 #pragma comment(lib, "gdiplus.lib")
 
 class SheetRenderer {
@@ -21,13 +24,18 @@ public:
     static std::vector<Chords> NormalizePitchRange(const std::vector<Chords>& chords);
 
     // 量化时值（将音符时值对齐到标准网格，如 1/4, 1/8, 1/16）
-    static void QuantizeDurations(std::vector<Chords>& chords);
+    static void QuantizeDurations(std::vector<Chords>& chords, const BeatInfo* beatInfo = nullptr);
 
     // GDI+ 初始化/清理
     static void InitGdiPlus();
     static void ShutdownGdiPlus();
 
 private:
+    // 将时间对齐到最近的节拍网格
+    static float SnapToGrid(float time, const BeatInfo& beatInfo, float gridResolution = 0.25f);
+    
+    // 检测音符是否跨越小节边界
+    static bool CrossesMeasureBoundary(float startBeat, float duration, int beatsPerMeasure);
     // GDI+ token
     static ULONG_PTR gdiplusToken;
 

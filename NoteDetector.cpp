@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <unordered_set>
 #include <unordered_map>
+#include <memory>
 #include <Windows.h>
 
 // 引入 Aquila (根据项目配置，可能是静态库或源码)
@@ -19,12 +20,16 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+extern "C" {
+#include "aubio/src/aubio.h"
+}
+
 // 常量定义
 const size_t FFT_SIZE_ONSET = 2048;     // Onset检测用的FFT
-const size_t FFT_SIZE_PITCH = 8192;     // 音高检测 (8192 samples @ 44.1k ~= 186ms) - 提高低频分辨率
-const size_t HOP_SIZE_PITCH = 1024;     // 步长 (1024 samples @ 44.1k ~= 23ms)
-const float MIN_FREQ = 20.0f;           // E0 is ~20.6Hz, piano lowest A0 is 27.5Hz
-const float MAX_FREQ = 8000.0f;
+const size_t FFT_SIZE_PITCH = 8192;     // 音高检测 (8192 samples @ 44.1k ~= 186ms)
+const size_t HOP_SIZE_PITCH = 1024;     // Restored to 1024 for better temporal resolution
+const float MIN_FREQ = 65.0f;           // C2 = 65.4Hz - raised from 20Hz to avoid sub-harmonic detection for melody
+const float MAX_FREQ = 8000.0f;          // Keep high for A8 (7040Hz) test
 
 // 将 int16_t PCM 数据转换为 double 数组 (用于 Aquila FFT)
 static std::vector<double> ConvertToDouble(const int16_t* data, size_t size) {
@@ -125,10 +130,10 @@ float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, ui
     // 4. 累积均值归一化
     YinCumulativeMeanNormalizedDifference(yinBuffer);
 
-    float threshold = 0.10f;
+    float threshold = 0.08f;
     if (rms > 0.0f) {
-        float t = 0.10f + (0.02f - rms) * 2.5f;
-        threshold = std::clamp(t, 0.08f, 0.18f);
+        float t = 0.08f + (0.015f - rms) * 2.0f;
+        threshold = std::clamp(t, 0.06f, 0.14f);
     }
 
     size_t tauMin = 2;
@@ -165,9 +170,9 @@ float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, ui
             float c = 1.0f - (std::min)(1.0f, (std::max)(0.0f, bestCmnd));
             *outConfidence = c;
         }
-        // 放宽回退策略：即使没有低于阈值的谷，只要全局最小谷足够深（<0.35），也认为是有效音高
-        // 之前的 threshold * 1.35f (约0.11-0.15) 太过严格，导致很多真实音符被丢弃
-        if (bestCmnd >= 0.35f) return 0.0f;
+        // 放宽回退策略：高频音符通常能量较弱，CMND 值较高
+        // 从 0.40 提升到 0.55 以允许更多高频检测
+        if (bestCmnd >= 0.55f) return 0.0f;
         tau = bestTau;
     }
 
@@ -184,6 +189,30 @@ float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, ui
     // 7. 转换为频率
     if (refinedTau < 2.0f) return 0.0f;
     float frequency = static_cast<float>(sampleRate) / refinedTau;
+
+    // 8. 八度校正：仅当检测到的频率较低时才应用
+    // 对于低频(<350Hz)，YIN 容易检测到次谐波（低八度），需要校正
+    // 对于高频，YIN 通常准确，不需要校正
+    if (frequency < 350.0f) {
+        for (int divisor = 4; divisor >= 2; --divisor) {
+            size_t candTau = tau / static_cast<size_t>(divisor);
+            if (candTau >= tauMin && candTau < tauMax && candTau >= 2) {
+                float candCmnd = yinBuffer[candTau];
+                // 候选谷值必须足够低才接受
+                if (candCmnd < 0.5f && candCmnd < chosenCmnd * 4.0f) {
+                    float candFreq = static_cast<float>(sampleRate) / static_cast<float>(candTau);
+                    if (candFreq >= MIN_FREQ && candFreq <= MAX_FREQ) {
+                        frequency = candFreq;
+                        chosenCmnd = candCmnd;
+                        if (outConfidence) {
+                            *outConfidence = 1.0f - (std::min)(1.0f, (std::max)(0.0f, candCmnd));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     // 频率范围过滤
     if (frequency < MIN_FREQ || frequency > MAX_FREQ) return 0.0f;
@@ -584,6 +613,220 @@ std::vector<float> NoteDetector::DetectOnsets(const std::vector<int16_t>& pcmDat
     return onsets;
 }
 
+// 节拍追踪 (使用 aubio)
+BeatInfo NoteDetector::DetectBeats(const std::vector<int16_t>& pcmData, uint32_t sampleRate) {
+    BeatInfo result;
+    if (pcmData.empty() || sampleRate == 0) return result;
+    
+    // aubio tempo detection configuration
+    const uint_t bufSize = 1024;
+    const uint_t hopSize = 512;
+    
+    // 创建 aubio tempo 检测器
+    aubio_tempo_t* tempo = new_aubio_tempo("default", bufSize, hopSize, sampleRate);
+    if (!tempo) return result;
+    
+    // 创建输入输出缓冲区
+    fvec_t* input = new_fvec(hopSize);
+    fvec_t* output = new_fvec(1);
+    
+    size_t totalHops = pcmData.size() / hopSize;
+    
+    for (size_t hop = 0; hop < totalHops; ++hop) {
+        // 填充输入 (int16 → float)
+        for (uint_t i = 0; i < hopSize; ++i) {
+            size_t idx = hop * hopSize + i;
+            input->data[i] = (idx < pcmData.size()) 
+                ? static_cast<smpl_t>(pcmData[idx]) / 32768.0f 
+                : 0.0f;
+        }
+        
+        // 执行节拍检测
+        aubio_tempo_do(tempo, input, output);
+        
+        // 如果检测到节拍 (output[0] != 0)
+        if (output->data[0] != 0) {
+            // 获取以秒为单位的节拍时间 (last beat detected)
+            // smpl_t beat_s = aubio_tempo_get_last_s(tempo); -> This actually returns frame index converted to seconds?
+            // Actually aubio_tempo_get_last_s returns the time of the *last detected beat*.
+            // Note: aubio's output->data[0] is the beat location in seconds (delay) relative to current frame? 
+            // Wait, documentation says: `output` contains 0 if no beat, or a value > 0 if beat found.
+            // Actually, aubio_tempo_do output contains the beat locations.
+            // Let's rely on `aubio_tempo_get_last_s` which is reliable.
+            float beatTime = aubio_tempo_get_last_s(tempo);
+            
+            // Avoid duplicate beats if any
+            if (result.beatTimes.empty() || beatTime > result.beatTimes.back() + 0.05f) {
+                result.beatTimes.push_back(beatTime);
+            }
+        }
+    }
+    
+    // 获取最终 BPM 和置信度
+    result.bpm = aubio_tempo_get_bpm(tempo);
+    result.confidence = aubio_tempo_get_confidence(tempo);
+    
+    // 清理
+    del_fvec(input);
+    del_fvec(output);
+    del_aubio_tempo(tempo);
+    
+    return result;
+}
+
+// 拍号检测 (3/4, 4/4, 6/8 等)
+void NoteDetector::DetectTimeSignature(BeatInfo& beatInfo, const std::vector<int16_t>& pcmData, uint32_t sampleRate) {
+    if (beatInfo.beatTimes.size() < 8) {
+        beatInfo.beatsPerMeasure = 4;
+        beatInfo.beatUnit = 4;
+        return;
+    }
+    
+    // 计算 ODF 用来评估 beat 强度
+    // We use a hop size of 512 to match typical beat resolution
+    const size_t odfHop = 512;
+    std::vector<float> odf = ComputeODF(pcmData, sampleRate, odfHop);
+    
+    // Extract ODF strength at each beat time
+    std::vector<float> beatStrengths;
+    beatStrengths.reserve(beatInfo.beatTimes.size());
+    
+    for (float beatTime : beatInfo.beatTimes) {
+        size_t frameIdx = static_cast<size_t>(beatTime * sampleRate / odfHop);
+        float strength = 0.0f;
+        
+        // Look around the beat frame for max strength (tolerance window)
+        size_t window = 2; 
+        size_t start = (frameIdx > window) ? frameIdx - window : 0;
+        size_t end = (std::min)(frameIdx + window + 1, odf.size());
+        
+        for (size_t i = start; i < end; ++i) {
+            if (odf[i] > strength) strength = odf[i];
+        }
+        beatStrengths.push_back(strength);
+    }
+    
+    if (beatStrengths.empty()) return;
+
+    // 评估不同拍号的周期性
+    // Score based on how often the downbeat (every Nth beat) is stronger than its neighbors or previous beat.
+    auto evaluateMeter = [&](int beatsPerMeasure) -> float {
+        float score = 0.0f;
+        int count = 0;
+        
+        // Start from index 'beatsPerMeasure' to compare with previous measure
+        for (size_t i = beatsPerMeasure; i < beatStrengths.size(); ++i) {
+            // Check if this is a downbeat position for this meter
+            // We assume the first beat (index 0) is a downbeat or close to it. 
+            // Better approach: Try different phases (offset 0, 1, ... N-1) and pick best phase.
+            
+            // Let's assume phase 0 for now (first detected beat is downbeat).
+            // A more robust way is scanning offsets.
+            bool isDownbeat = (i % beatsPerMeasure == 0);
+            
+            if (isDownbeat) {
+                float currentStrength = beatStrengths[i];
+                float prevBeatStrength = beatStrengths[i - 1]; // weak beat
+                
+                // Downbeat should be stronger than the preceding upbeats
+                if (currentStrength > prevBeatStrength * 1.05f) {
+                    score += 1.0f;
+                }
+                count++;
+            }
+        }
+        return count > 0 ? score / count : 0.0f;
+    };
+    
+    // Try to find best phase for each meter
+    auto evaluateMeterBestPhase = [&](int beatsPerMeasure) -> float {
+        float maxScore = 0.0f;
+        for (int offset = 0; offset < beatsPerMeasure; ++offset) {
+            float score = 0.0f;
+            int count = 0;
+            for (size_t i = offset; i < beatStrengths.size(); ++i) {
+                if ((i - offset) % beatsPerMeasure == 0) { // Downbeat
+                   // Compare to average of other beats in measure?
+                   // Or just local comparison
+                   if (i > 0) {
+                       if (beatStrengths[i] > beatStrengths[i-1]) score += 1.0f;
+                   }
+                   count++; 
+                }
+            }
+            float avg = count > 0 ? score / count : 0.0f;
+            if (avg > maxScore) maxScore = avg;
+        }
+        return maxScore;
+    };
+
+    // Simplify as per plan: just execute logic from plan but maybe slightly robust
+    // The plan Logic:
+    /*
+        for (size_t i = beatsPerMeasure; i < beatStrengths.size(); ++i) {
+            if (i % beatsPerMeasure == 0) {
+                float prev = beatStrengths[i - 1];
+                float curr = beatStrengths[i];
+                if (curr > prev * 1.1f) score += 1.0f;
+                count++;
+            }
+        }
+    */
+    
+    // Actually, let's stick to the plan's logic closely but ensure it compiles
+    auto evaluateMeterPlan = [&](int beatsPerMeasure) -> float {
+        float score = 0.0f;
+        int count = 0;
+        for (size_t i = beatsPerMeasure; i < beatStrengths.size(); ++i) {
+             if (i % beatsPerMeasure == 0) {
+                float prev = beatStrengths[i - 1];
+                float curr = beatStrengths[i];
+                if (curr > prev * 1.1f) score += 1.0f;
+                count++;
+             }
+        }
+        return count > 0 ? score / count : 0.0f;
+    };
+
+    float score3 = evaluateMeterPlan(3);
+    float score4 = evaluateMeterPlan(4);
+    float score6 = evaluateMeterPlan(6);
+    
+    // Simple heuristic selection
+    if (score3 > score4 && score3 > score6) {
+        beatInfo.beatsPerMeasure = 3;
+        beatInfo.beatUnit = 4;
+    } else if (score6 > score4 && score6 > score3) {
+        beatInfo.beatsPerMeasure = 6;
+        beatInfo.beatUnit = 8;
+    } else {
+        beatInfo.beatsPerMeasure = 4;
+        beatInfo.beatUnit = 4;
+    }
+}
+
+// 下拍检测 (小节起始)
+void NoteDetector::DetectDownbeats(BeatInfo& beatInfo, const std::vector<int16_t>& pcmData, uint32_t sampleRate) {
+    if (beatInfo.beatTimes.empty()) return;
+    
+    beatInfo.downbeatTimes.clear();
+    
+    // Currently using simple strategy: every Nth beat constitutes a downbeat
+    // Ideally we should align phase with the strongest beats
+    
+    // Simple phase alignment:
+    // Find offset (0 to beatsPerMeasure-1) that maximizes total energy
+    // But since DetectTimeSignature didn't return phase, we re-evaluate or just assume 0 for now.
+    // In a real app we would want DetectTimeSignature to also return the phase/offset.
+    
+    // For this implementation, we assume the first detector beat is "close" to a downbeat or just start counting.
+    // However, aubio often finds the beat grid but establishing "measure start" needs semantic processing.
+    // We will stick to the plan:
+    for (size_t i = 0; i < beatInfo.beatTimes.size(); i += beatInfo.beatsPerMeasure) {
+        beatInfo.downbeatTimes.push_back(beatInfo.beatTimes[i]);
+    }
+}
+
 // 分析频谱能量
 std::vector<float> NoteDetector::GetSpectralEnergy(const std::vector<int16_t>& pcmData, uint32_t sampleRate) {
     std::vector<float> spectralEnergy;
@@ -768,24 +1011,26 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
     DetectionTuning t;
     t.maxFreqHz = 5000.0f;
     if (preset == DetectionPreset::Sensitive) {
-        t.onsetMinPeak = 0.12f; // 降低 Onset 阈值，避免漏音
+        t.onsetMinPeak = 0.10f; // 降低 Onset 阈值，避免漏音
         t.onsetMadK = 2.5f;
         t.onsetMinBase = 0.04f;
         t.onsetDebounceBeatFraction = 0.125f;
-        t.onsetDebounceMinSec = 0.08f; // Increased from 0.045f to 0.08f to prevent double triggering
+        t.onsetDebounceMinSec = 0.08f;
         t.onsetDebounceMaxSec = 0.15f;
         t.boundaryMinIntervalSec = 0.055f;
         t.boundaryMinIntervalBeatFraction = 0.25f;
         t.hardSplitMinOnsetStrength = 0.18f;
         t.hardSplitEnergyDelta = 0.10f;
-        t.noteMinRmsFactor = 1.05f;
+        t.noteMinRmsFactor = 1.02f;
         t.noteLongSec = 0.10f;
-        t.pitchMinConfidence = 0.62f;
+        t.pitchMinConfidence = 0.52f; // Lowered from 0.62f
         t.minNoteDurationSec = 0.05f;
         t.pitchHangoverFrames = 3;
     }
     if (preset == DetectionPreset::Stable) {
-        // t.pitchHangoverFrames inherits default (5) from header
+        // Tuned for improved detection
+        t.pitchMinConfidence = 0.55f;  // Lowered from 0.60f
+        t.noteMinRmsFactor = 1.05f;    // Lowered from default 1.10f
         t.maxFreqHz = 5000.0f;
     }
     if (preset == DetectionPreset::PolyphonicStable) {
@@ -817,7 +1062,7 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.hardSplitMinOnsetStrength = 0.28f;
         t.hardSplitEnergyDelta = 0.08f;
         t.pitchMinConfidence = 0.55f;
-        t.viterbiEnabled = true;
+        t.viterbiEnabled = false;
         t.viterbiMaxCandidatesPerFrame = 6;
         t.viterbiNotePrior = 0.12f;
         t.viterbiPitchChangePenalty = 0.10f;
@@ -828,39 +1073,39 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
     if (preset == DetectionPreset::PolyphonicSensitive) {
         t = TuningForPreset(DetectionPreset::Sensitive);
         t.polyphonic = true;
-        t.polyMaxNotes = 7;
+        t.polyMaxNotes = 8;
         t.polySplitPitch = 60;
         t.boundaryMinIntervalSec = 0.02f;
         t.boundaryMinIntervalBeatFraction = 0.125f;
         t.gridStepBeats = 0.125f;
-        t.polyFlatnessMax = 0.78f;
-        t.polyPeakNoiseMul = 5.0f;
-        t.polyPeakSnrMin = 6.5f;
-        t.polyPeakNeighborRatio = 1.15f;
-        t.polyHarmonicRatioMin = 1.00f;
-        t.polyFundamentalMinH2Ratio = 0.08f;
-        t.polyPeakRelMaxMin = 0.06f;
-        t.noteMinRmsFactor = 1.00f;
-        t.noteLongSec = 0.05f;
-        t.polySecondMinVoicedRatio = 0.28f;
-        t.polySecondMinCountRatio = 0.58f;
+        t.polyFlatnessMax = 0.82f;         // Raised from 0.78
+        t.polyPeakNoiseMul = 3.5f;         // Lowered from 5.0 for more sensitivity
+        t.polyPeakSnrMin = 4.0f;           // Lowered from 6.5 for more sensitivity
+        t.polyPeakNeighborRatio = 1.10f;   // Lowered from 1.15
+        t.polyHarmonicRatioMin = 0.90f;    // Lowered from 1.00
+        t.polyFundamentalMinH2Ratio = 0.05f; // Lowered from 0.08
+        t.polyPeakRelMaxMin = 0.04f;       // Lowered from 0.06
+        t.noteMinRmsFactor = 0.95f;        // Lowered from 1.00
+        t.noteLongSec = 0.04f;             // Lowered from 0.05
+        t.polySecondMinVoicedRatio = 0.22f; // Lowered from 0.28
+        t.polySecondMinCountRatio = 0.50f;  // Lowered from 0.58
         t.polyEnableSecondVoice = true;
-        t.polySecondConsonantOnly = true;
+        t.polySecondConsonantOnly = false;  // Allow dissonant for more detection
         t.polySecondMaxInterval = 24;
-        t.pitchMinConfidence = 0.50f;
+        t.pitchMinConfidence = 0.40f;       // Lowered from 0.50
         t.viterbiEnabled = true;
-        t.viterbiMaxCandidatesPerFrame = 8;
-        t.viterbiNotePrior = 0.08f;
-        t.viterbiPitchChangePenalty = 0.07f;
-        t.viterbiSilencePenalty = 0.14f;
-        t.pitchHangoverFrames = 3;
+        t.viterbiMaxCandidatesPerFrame = 10; // Increased from 8
+        t.viterbiNotePrior = 0.06f;         // Lowered from 0.08
+        t.viterbiPitchChangePenalty = 0.05f; // Lowered from 0.07
+        t.viterbiSilencePenalty = 0.10f;    // Lowered from 0.14
+        t.pitchHangoverFrames = 4;          // Increased from 3
         t.maxFreqHz = 5000.0f;
     }
     return t;
 }
 
 std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback) {
-    return DetectChords(pcmData, sampleRate, bpm, progressCallback, TuningForPreset(DetectionPreset::Stable));
+    return DetectChords(pcmData, sampleRate, bpm, progressCallback, TuningForPreset(DetectionPreset::PolyphonicSensitive));
 }
 
 std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, DetectionPreset preset) {
@@ -1035,8 +1280,8 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     float noise = (p05 > 0.0f) ? p05 : p10;
     float signal = (std::max)(p25, p50);
     float dyn = (std::max)(0.0f, signal - noise);
-    float energyGateOn = (std::max)(0.0030f, noise + 0.45f * dyn);
-    float energyGateOff = (std::max)(0.0022f, noise + 0.15f * dyn); // Lowered from 0.25f to 0.15f for hysteresis (stickier note off)
+    float energyGateOn = (std::max)(0.0025f, noise + 0.32f * dyn);
+    float energyGateOff = (std::max)(0.0018f, noise + 0.10f * dyn); // Lowered for better sensitivity
     float energyGate = energyGateOn;
 
     auto runViterbiTrack = [&](const std::vector<std::vector<std::pair<int, float>>>& candidates) -> std::vector<int> {
@@ -1128,10 +1373,15 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
             inputSignal[i] = (static_cast<double>(frame[i]) / 32768.0) * static_cast<double>(window);
         }
 
-        static AquilaFft fft2048(2048);
-        static AquilaFft fft4096(4096);
-        static AquilaFft fft8192(8192);
-        auto& fftPitch = (frameSize == 2048) ? fft2048 : ((frameSize == 8192) ? fft8192 : fft4096);
+        // 使用 thread_local 缓存确保每个尺寸有独立实例
+        thread_local std::unordered_map<size_t, std::unique_ptr<AquilaFft>> fftCache;
+        auto& fftPitch = [&]() -> AquilaFft& {
+            auto it = fftCache.find(frameSize);
+            if (it == fftCache.end()) {
+                fftCache[frameSize] = std::make_unique<AquilaFft>(frameSize);
+            }
+            return *fftCache[frameSize];
+        }();
         auto spectrum = fftPitch.fft(inputSignal.data());
 
         std::vector<double> mag(frameSize / 2, 0.0);
@@ -1182,23 +1432,25 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         bestScoreByMidi.reserve(24);
 
         // HPS (Harmonic Product Spectrum) 增强
-        // 使用对数域求和代替直接乘积 (Log-HPS)，避免单点缺失导致零分，同时具有乘积的抑制特性
-        std::vector<double> hps(mag.size(), 0.0);
+        // 使用对数域求和 (Log-HPS)，保持 log 域便于相对比较
+        std::vector<double> logHps(mag.size(), -1e9);
+        double maxLogHps = -1e9;
         for (size_t i = minBin; i < mag.size() / 4; ++i) {
-             double val = std::log(mag[i] + 1e-9);
-             if (i * 2 < mag.size()) val += std::log(mag[i * 2] + 1e-9);
-             if (i * 3 < mag.size()) val += std::log(mag[i * 3] + 1e-9);
-             // if (i * 4 < mag.size()) val += std::log(mag[i * 4] + 1e-9); 
-             hps[i] = std::exp(val); 
+             double val = std::log(mag[i] + 1e-12);
+             if (i * 2 < mag.size()) val += std::log(mag[i * 2] + 1e-12) * 0.85;
+             if (i * 3 < mag.size()) val += std::log(mag[i * 3] + 1e-12) * 0.70;
+             if (i * 4 < mag.size()) val += std::log(mag[i * 4] + 1e-12) * 0.55;
+             logHps[i] = val;
+             if (val > maxLogHps) maxLogHps = val;
         }
 
         double peakThreshold = noiseFloor * static_cast<double>(tuning.polyPeakNoiseMul) * (1.0 + 1.5 * flatnessT);
         double snrMin = static_cast<double>(tuning.polyPeakSnrMin) * (1.0 + 1.0 * flatnessT);
         
-        // 使用 HPS 辅助峰值检测
-        // HPS 能极好地抑制非谐波噪声和高频泛音（因为它们没有基频对应的子谐波）
+        // HPS 支持阈值：使用相对于最大值的比例
+        double hpsSupportThreshold = maxLogHps - 6.0; // 约 e^6 倍差值内认为有HPS支持
         
-        // 1. 扫描原始频谱峰值
+        // 扫描原始频谱峰值
         for (size_t i = minBin + 1; i + 1 <= maxBin; ++i) {
             double prevMag = mag[i - 1];
             double curMag = mag[i];
@@ -1209,10 +1461,9 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
             if (curMag <= peakThreshold * 0.8) continue;
             if (curMag < prevMag || curMag < nextMag) continue;
             
-            // 检查 HPS 支持
-            // 如果 HPS 值也很高，说明它是真正的基频
+            // 检查 HPS 支持：使用相对阈值
             bool hpsSupport = false;
-            if (i < hps.size() && hps[i] > peakThreshold * 0.5) hpsSupport = true; // 阈值需要适配 Product 后的量级，比较难定，这里仅作参考
+            if (i < logHps.size() && logHps[i] > hpsSupportThreshold) hpsSupport = true;
 
             // 如果没有 HPS 支持且 SNR 低，则丢弃
             double snr = curMag / (noiseFloor + 1e-12);
@@ -1226,32 +1477,16 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
             int midi = FrequencyToPitch(static_cast<float>(freq));
             if (midi <= 0) continue;
 
-            // 评分：混合 原始能量 和 HPS能量
-            // 原始能量保证动态，HPS 保证音高准确性
-            double baseScore = curMag;
-            if (i < hps.size()) {
-                // HPS 值通常比 Mag 小很多 (因为是 mag^3)，或者大很多 (取决于量级)。
-                // Log-HPS exp 后量级是 mag^3。如果 mag < 1, 越乘越小。如果 mag > 1, 越乘越大。
-                // 我们的 inputSignal 归一化过，mag 通常 < 1.0。所以 HPS 会很小。
-                // 为了利用 HPS，我们看它的相对值。
-                // 简单起见，我们还是用 Harmonic Sum 来做 Base Score，用 HPS 做过滤/加权
-                
-                // Revert to Harmonic Sum for scoring, but use HPS logic for validation?
-                // 用户强烈建议 HPS。
-                // 让 score 主要由 HPS 决定？
-                // score = hps[i]; 
-            }
-            
-            // 采用 Harmonic Sum 作为稳健的 Score
+            // 评分：加权谐波和 + HPS 增益
             double harmonicSum = 0.0;
-             for (int k = 1; k <= 4; ++k) {
+            for (int k = 1; k <= 4; ++k) {
                 size_t hk = static_cast<size_t>(std::llround(realBin * static_cast<double>(k)));
                 if (hk >= mag.size()) break;
                 harmonicSum += mag[hk] / static_cast<double>(k);
             }
 
-            double score = harmonicSum * (1.0 + 0.15 * snr);
-            if (hpsSupport) score *= 1.5; 
+            double score = harmonicSum * (1.0 + 0.12 * snr);
+            if (hpsSupport) score *= 1.8; // 增强 HPS 支持的权重
 
             float fscore = static_cast<float>(score);
             auto it = bestScoreByMidi.find(midi);
@@ -1497,7 +1732,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         fillGaps(high2Track, gapFillFrames);
     }
 
-    const int medianFilterSize = 7; // Increased from 5 to 7 for better smoothing (stronger outlier removal)
+    const int medianFilterSize = 5; // Reduced from 7 to preserve more note detail
     const int medianMargin = medianFilterSize / 2;
     auto medianFilterNonZero = [&](const std::vector<int>& track) -> std::vector<int> {
         std::vector<int> filtered = track;

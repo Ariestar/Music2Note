@@ -1,4 +1,5 @@
 #include "SheetRenderer.h"
+#include "NoteDetector.h"
 #include <cmath>
 #include <algorithm>
 #include <numeric>
@@ -1228,36 +1229,76 @@ void SheetRenderer::DrawBeamGroup(Gdiplus::Graphics& g,
     }
 }
 // 量化时值
-void SheetRenderer::QuantizeDurations(std::vector<Chords>& chords) {
+void SheetRenderer::QuantizeDurations(std::vector<Chords>& chords, const BeatInfo* beatInfo) {
+    if (chords.empty()) return;
+    
     // 目标时值网格（仅允许：全音符、二分、四分、八分、十六分）
     const std::vector<float> grid = { 4.0f, 2.0f, 1.0f, 0.5f, 0.25f };
+    
+    int beatsPerMeasure = beatInfo ? beatInfo->beatsPerMeasure : 4;
+    // float beatDuration = beatInfo ? (60.0f / beatInfo->bpm) : 0.5f; // Unused for now as we work in beats
 
-    float residual = 0.0f;
+    float currentBeat = 0.0f;
+    
     for (auto& chord : chords) {
-        float desired = chord.duration + residual;
-
-        float minDiff = 1000.0f;
+        // 计算当前在小节中的位置
+        float positionInMeasure = std::fmod(currentBeat, static_cast<float>(beatsPerMeasure));
+        float beatsUntilBarline = beatsPerMeasure - positionInMeasure;
+        
+        // 量化到网格
+        float desired = chord.duration;
         float bestDuration = 0.25f;
-
+        float minDiff = 1000.0f;
+        
         for (float target : grid) {
-            float diff = std::abs(desired - target);
+            // 优先选择不跨小节的时值
+            bool crossesBar = (target > beatsUntilBarline + 0.001f) && (positionInMeasure > 0.01f);
+            float penalty = crossesBar ? 0.3f : 0.0f;
+            
+            float diff = std::abs(desired - target) + penalty;
             if (diff < minDiff) {
                 minDiff = diff;
                 bestDuration = target;
             }
         }
-
-        if (bestDuration < 0.25f) bestDuration = 0.25f;
-
-        residual = desired - bestDuration;
+        
+        // 如果时值会跨小节，考虑缩短到小节边界
+        if (bestDuration > beatsUntilBarline + 0.001f && positionInMeasure > 0.01f) {
+             // 尝试缩短到小节边界 (Find largest grid value <= beatsUntilBarline)
+            for (float target : grid) {
+                if (target <= beatsUntilBarline + 0.001f) {
+                    bestDuration = target;
+                    break;
+                }
+            }
+        }
+        
         chord.duration = bestDuration;
+        chord.measure = static_cast<int>(currentBeat / beatsPerMeasure);
+        
         for (auto& n : chord.notes) n.duration = chord.duration;
+        
+        currentBeat += bestDuration;
     }
+}
 
-    const float beatsPerMeasure = 4.0f;
-    float accumulatedBeats = 0.0f;
-    for (auto& chord : chords) {
-        chord.measure = static_cast<int>(accumulatedBeats / beatsPerMeasure);
-        accumulatedBeats += chord.duration;
-    }
+float SheetRenderer::SnapToGrid(float time, const BeatInfo& beatInfo, float gridResolution) {
+    if (beatInfo.beatTimes.empty()) return time;
+    
+    float beatDuration = (beatInfo.bpm > 0) ? 60.0f / beatInfo.bpm : 0.5f;
+    // float gridStep = beatDuration * gridResolution; 
+    
+    // Snap to nearest grid position (in beats)
+    float beats = time / beatDuration;
+    float snappedBeats = std::round(beats / gridResolution) * gridResolution;
+    
+    return snappedBeats * beatDuration;
+}
+
+bool SheetRenderer::CrossesMeasureBoundary(float startBeat, float duration, int beatsPerMeasure) {
+    float endBeat = startBeat + duration;
+    int startMeasure = static_cast<int>(startBeat / beatsPerMeasure);
+    // Use a small tolerance to handle float precision issues
+    int endMeasure = static_cast<int>((endBeat - 0.001f) / beatsPerMeasure);
+    return startMeasure != endMeasure;
 }

@@ -200,36 +200,48 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             CONTENT_PADDING + 310, yOffset, 100, 36,
             hwnd, (HMENU)ID_BTN_PLAY, hInst, NULL);
 
+        // 2.6. 检测预设下拉框
+        HWND hPresetCombo = CreateWindowExW(0, L"COMBOBOX", L"",
+            WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+            CONTENT_PADDING + 420, yOffset + 4, 140, 200,
+            hwnd, (HMENU)ID_PRESET_COMBO, hInst, NULL);
+        SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"稳定 (Stable)");
+        SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"灵敏 (Sensitive)");
+        SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"复音-稳定");
+        SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"复音-灵敏");
+        SendMessageW(hPresetCombo, CB_SETCURSEL, selectedPreset, 0);
+        SendMessageW(hPresetCombo, WM_SETFONT, (WPARAM)hFont, TRUE);
+
         // 3. 翻页控件（右侧）
         // 上一页按钮
         CreateWindowExW(0, L"BUTTON", L"◀",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
-            CONTENT_PADDING + 450, yOffset + 4, 32, 28,
+            CONTENT_PADDING + 580, yOffset + 4, 32, 28,
             hwnd, (HMENU)ID_BTN_PREV_PAGE, hInst, NULL);
         
         // 页码标签
         CreateWindowExW(0, L"STATIC", L"1 / 1",
             WS_CHILD | WS_VISIBLE | SS_CENTER,
-            CONTENT_PADDING + 486, yOffset + 8, 60, 20,
+            CONTENT_PADDING + 616, yOffset + 8, 60, 20,
             hwnd, (HMENU)ID_PAGE_LABEL, hInst, NULL);
         
         // 下一页按钮
         CreateWindowExW(0, L"BUTTON", L"▶",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
-            CONTENT_PADDING + 550, yOffset + 4, 32, 28,
+            CONTENT_PADDING + 680, yOffset + 4, 32, 28,
             hwnd, (HMENU)ID_BTN_NEXT_PAGE, hInst, NULL);
 
         // 4. 缩放控件
         // 缩放标签
         CreateWindowExW(0, L"STATIC", L"🔍 100%",
             WS_CHILD | WS_VISIBLE | SS_CENTER,
-            CONTENT_PADDING + 610, yOffset + 6, 70, 24,
+            CONTENT_PADDING + 740, yOffset + 6, 70, 24,
             hwnd, (HMENU)ID_ZOOM_LABEL, hInst, NULL);
 
         // 缩放滑块 (50% - 200%)
         HWND hSlider = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
             WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS,
-            CONTENT_PADDING + 680, yOffset + 8, 150, 20,
+            CONTENT_PADDING + 810, yOffset + 8, 150, 20,
             hwnd, (HMENU)ID_ZOOM_SLIDER, hInst, NULL);
         SendMessageW(hSlider, TBM_SETRANGE, TRUE, MAKELPARAM(50, 200));
         SendMessageW(hSlider, TBM_SETPOS, TRUE, 100);
@@ -307,6 +319,10 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         }
         else if (ctrlId == ID_BTN_NEXT_PAGE) {
             OnPageChange(1);
+        }
+        else if (ctrlId == ID_PRESET_COMBO && HIWORD(wParam) == CBN_SELCHANGE) {
+            HWND hCombo = GetDlgItem(hwnd, ID_PRESET_COMBO);
+            selectedPreset = (int)SendMessageW(hCombo, CB_GETCURSEL, 0, 0);
         }
         return 0;
     }
@@ -873,25 +889,31 @@ std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
     audioFormat = FORMAT_NAMES[static_cast<int>(info.format)];
     audioDuration = info.duration;
 
-    // 3. 检测 BPM
-    detectedBPM = NoteDetector::DetectBPM(pcmData, info.sampleRate);
+    // 3. 检测 BPM 和节拍信息
+    BeatInfo beatInfo = NoteDetector::DetectBeats(pcmData, info.sampleRate);
+    NoteDetector::DetectTimeSignature(beatInfo, pcmData, info.sampleRate);
+    NoteDetector::DetectDownbeats(beatInfo, pcmData, info.sampleRate);
 
-    // 4. 检测和弦
+    detectedBPM = static_cast<int>(beatInfo.bpm);
+    if (detectedBPM < 40) detectedBPM = NoteDetector::DetectBPM(pcmData, info.sampleRate); // Fallback
+
+    // 4. 检测和弦 - 使用用户选择的预设
+    DetectionPreset preset = DetectionPreset::PolyphonicSensitive;
+    switch (selectedPreset) {
+        case 0: preset = DetectionPreset::Stable; break;
+        case 1: preset = DetectionPreset::Sensitive; break;
+        case 2: preset = DetectionPreset::PolyphonicStable; break;
+        case 3: preset = DetectionPreset::PolyphonicSensitive; break;
+    }
     auto detectedChords = NoteDetector::DetectChords(pcmData, info.sampleRate, detectedBPM, [this](int progress) {
         PostMessageW(hwnd, WM_PROGRESS, progress, 0);
-    }, DetectionPreset::PolyphonicStable);
+    }, preset);
 
-    detectedTimeSigDenominator = 4;
-    detectedTimeSigNumerator = NoteDetector::EstimateBeatsPerMeasure(detectedChords);
-    if (detectedTimeSigNumerator < 2 || detectedTimeSigNumerator > 12) detectedTimeSigNumerator = 4;
-
-    {
-        float accumulatedBeats = 0.0f;
-        for (auto& c : detectedChords) {
-            c.measure = static_cast<int>(accumulatedBeats / static_cast<float>(detectedTimeSigNumerator));
-            accumulatedBeats += c.duration;
-        }
-    }
+    detectedTimeSigNumerator = beatInfo.beatsPerMeasure;
+    detectedTimeSigDenominator = beatInfo.beatUnit;
+    
+    // 使用 BeatInfo 进行精确量化和小节划分
+    SheetRenderer::QuantizeDurations(detectedChords, &beatInfo);
 
     // 5. 检测调号
     KeySignature key = NoteDetector::DetectKey(detectedChords);
@@ -1408,8 +1430,8 @@ void MainWindow::DrawModernStatusBar(HDC hdc, const RECT& rc) {
     if (hasNotes) {
         wchar_t stats[128];
         if (detectedBPM > 0 && !detectedKeyName.empty()) {
-            swprintf_s(stats, L"和弦: %zu | BPM: %d | %s", 
-                chords.size(), detectedBPM, detectedKeyName.c_str());
+            swprintf_s(stats, L"和弦: %zu | BPM: %d | %d/%d | %s", 
+                chords.size(), detectedBPM, detectedTimeSigNumerator, detectedTimeSigDenominator, detectedKeyName.c_str());
         } else {
             swprintf_s(stats, L"和弦: %zu  音符组: %zu", chords.size(), noteGroups.size());
         }

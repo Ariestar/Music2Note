@@ -30,7 +30,8 @@ enum ControlID {
     ID_BTN_NEXT_PAGE = 1011,     // 下一页按钮
     ID_PAGE_LABEL = 1012,        // 页码标签
     ID_ZOOM_SLIDER = 1013,       // 缩放滑块
-    ID_ZOOM_LABEL = 1014         // 缩放标签
+    ID_ZOOM_LABEL = 1014,        // 缩放标签
+    ID_PRESET_COMBO = 1016       // 检测预设下拉框
 };
 
 // 按钮状态
@@ -123,4 +124,5 @@ private:
     void UpdateZoomLabel();          // 更新缩放标签显示
 
     MidiPlayer m_player;             // MIDI 播放器
+    int selectedPreset = 3;          // 当前选择的预设 (0=Stable, 1=Sensitive, 2=PolyStable, 3=PolySensitive)
 };

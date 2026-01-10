@@ -9,6 +9,16 @@
 // FFT 复数类型定义
 typedef std::complex<double> Complex;
 
+// 节拍信息
+struct BeatInfo {
+    std::vector<float> beatTimes;      // 节拍时间点（秒）
+    std::vector<float> downbeatTimes;  // 小节强拍时间点
+    int beatsPerMeasure = 4;           // 每小节拍数 (分子)
+    int beatUnit = 4;                  // 拍号单位 (分母)
+    float bpm = 120.0f;                // 检测到的 BPM
+    float confidence = 0.0f;           // 置信度
+};
+
 // 调号信息
 struct KeySignature {
     int fifths = 0;         // -7 到 +7，负数表示降号数量，正数表示升号数量
@@ -38,7 +48,7 @@ struct DetectionTuning {
     int pitchOffConfirmFrames = 3;
     float maxFreqHz = 5000.0f;
     float pitchMinConfidence = 0.60f;
-    bool polyphonic = false;
+    bool polyphonic = true;
     int polyMaxNotes = 4;
     int polySplitPitch = 60;
     float gridStepBeats = 0.25f;
@@ -55,7 +65,7 @@ struct DetectionTuning {
     bool polyEnableSecondVoice = false;
     bool polySecondConsonantOnly = true;
     int polySecondMaxInterval = 24;
-    bool viterbiEnabled = false;
+    bool viterbiEnabled = true;
     int viterbiMaxCandidatesPerFrame = 6;
     float viterbiNotePrior = 0.20f;
     float viterbiPitchChangePenalty = 0.08f;
@@ -80,6 +90,17 @@ public:
 
     // 检测音符起始点（Onset Detection）
     static std::vector<float> DetectOnsets(const std::vector<int16_t>& pcmData, uint32_t sampleRate);
+
+    // 节拍追踪 (使用 aubio)
+    static BeatInfo DetectBeats(const std::vector<int16_t>& pcmData, uint32_t sampleRate);
+    
+    // 拍号检测 (3/4, 4/4, 6/8 等)
+    static void DetectTimeSignature(BeatInfo& beatInfo, const std::vector<int16_t>& pcmData, uint32_t sampleRate);
+    
+    // 下拍检测 (小节起始)
+    static void DetectDownbeats(BeatInfo& beatInfo, const std::vector<int16_t>& pcmData, uint32_t sampleRate);
+
+    // 获取频谱能量
 
     // 获取频谱能量
     static std::vector<float> GetSpectralEnergy(const std::vector<int16_t>& pcmData, uint32_t sampleRate);
