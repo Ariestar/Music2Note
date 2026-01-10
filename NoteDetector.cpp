@@ -701,18 +701,21 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.boundaryMinIntervalSec = 0.03f;
         t.boundaryMinIntervalBeatFraction = 0.125f;
         t.gridStepBeats = 0.125f;
-        t.polyFlatnessMax = 0.70f;
-        t.polyPeakNoiseMul = 6.0f;
-        t.polyPeakSnrMin = 8.0f;
-        t.polyPeakNeighborRatio = 1.20f;
-        t.noteMinRmsFactor = 1.05f;
-        t.noteLongSec = 0.06f;
+        t.polyFlatnessMax = 0.72f;
+        t.polyPeakNoiseMul = 5.5f;
+        t.polyPeakSnrMin = 7.5f;
+        t.polyPeakNeighborRatio = 1.18f;
+        t.noteMinRmsFactor = 1.02f;
+        t.noteLongSec = 0.05f;
         t.polySecondMinScoreRatio = 0.60f;
         t.polySecondMinVoicedRatio = 0.33f;
         t.polySecondMinCountRatio = 0.65f;
         t.polyEnableSecondVoice = false;
         t.polySecondConsonantOnly = true;
         t.polySecondMaxInterval = 19;
+        t.onsetMinPeak = 0.22f;
+        t.onsetMadK = 3.2f;
+        t.onsetMinBase = 0.07f;
         t.hardSplitMinOnsetStrength = 0.28f;
         t.hardSplitEnergyDelta = 0.08f;
     }
@@ -998,6 +1001,24 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         out.reserve(bestScoreByMidi.size());
         for (const auto& kv : bestScoreByMidi) out.push_back({ kv.first, kv.second });
         std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        if (out.size() > 1) {
+            int baseMidi = out.front().first;
+            float baseScore = out.front().second;
+            std::vector<std::pair<int, float>> filtered;
+            filtered.reserve(out.size());
+            filtered.push_back(out.front());
+            for (size_t i = 1; i < out.size(); ++i) {
+                int midi = out[i].first;
+                float score = out[i].second;
+                int diff = std::abs(midi - baseMidi);
+                double ratio = std::pow(2.0, static_cast<double>(diff) / 12.0);
+                double nearest = std::round(ratio);
+                bool harmonic = (nearest >= 2.0 && nearest <= 5.0 && std::abs(ratio - nearest) < 0.03);
+                if (harmonic && score < baseScore * 0.70f) continue;
+                filtered.push_back(out[i]);
+            }
+            out.swap(filtered);
+        }
         if (out.size() > static_cast<size_t>((std::max)(1, tuning.polyMaxNotes))) out.resize(static_cast<size_t>((std::max)(1, tuning.polyMaxNotes)));
         return out;
     };
@@ -1076,6 +1097,18 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                         if (low1 && low2 && high1 && high2) break;
                     } else {
                         if (low1 && high1) break;
+                    }
+                }
+                if (low1 > 0 && high1 > 0) {
+                    int diff = std::abs(high1 - low1);
+                    float strongScore = (std::max)(low1Score, high1Score);
+                    float weakScore = (std::min)(low1Score, high1Score);
+                    if (diff <= 12 && weakScore < strongScore * 0.55f) {
+                        if (low1Score < high1Score) {
+                            low1 = 0;
+                        } else {
+                            high1 = 0;
+                        }
                     }
                 }
                 midi = (high1 > 0) ? high1 : low1;
