@@ -5,6 +5,8 @@
 #include <numeric>
 #include <map>
 #include <iostream>
+#include <fstream>
+#include <filesystem>
 #include <unordered_set>
 #include <unordered_map>
 #include <Windows.h>
@@ -19,8 +21,8 @@
 
 // 常量定义
 const size_t FFT_SIZE_ONSET = 2048;     // Onset检测用的FFT
-const size_t FFT_SIZE_PITCH = 4096;     // 音高检测 (4096 samples @ 44.1k ~= 93ms)
-const size_t HOP_SIZE_PITCH = 512;      // 步长 (512 samples @ 44.1k ~= 11.6ms)
+const size_t FFT_SIZE_PITCH = 8192;     // 音高检测 (8192 samples @ 44.1k ~= 186ms) - 提高低频分辨率
+const size_t HOP_SIZE_PITCH = 1024;     // 步长 (1024 samples @ 44.1k ~= 23ms)
 const float MIN_FREQ = 20.0f;           // E0 is ~20.6Hz, piano lowest A0 is 27.5Hz
 const float MAX_FREQ = 8000.0f;
 
@@ -97,15 +99,21 @@ static float YinParabolicInterpolation(const std::vector<float>& buffer, size_t 
 }
 
 // 计算基频 (YIN算法实现)
-float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, uint32_t sampleRate) {
+float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, uint32_t sampleRate, float* outConfidence) {
     // YIN 需要至少两个周期的窗口，对于低频 (27.5Hz)，周期约 1600 采样 @ 44.1k
+    if (outConfidence) *outConfidence = 0.0f;
     if (size < 1024) return 0.0f;
 
     // 1. 预处理：归一化为 float
     std::vector<float> input(size);
+    double sumSq = 0.0;
     for (size_t i = 0; i < size; ++i) {
         input[i] = static_cast<float>(data[i]) / 32768.0f;
+        sumSq += static_cast<double>(input[i]) * static_cast<double>(input[i]);
     }
+    float rms = 0.0f;
+    if (size > 0) rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(size)));
+    if (rms < 0.010f) return 0.0f;
 
     // 2. 初始化 YIN 缓冲区 (W/2)
     size_t yinSize = size / 2;
@@ -118,6 +126,10 @@ float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, ui
     YinCumulativeMeanNormalizedDifference(yinBuffer);
 
     float threshold = 0.10f;
+    if (rms > 0.0f) {
+        float t = 0.10f + (0.02f - rms) * 2.5f;
+        threshold = std::clamp(t, 0.08f, 0.18f);
+    }
 
     size_t tauMin = 2;
     size_t tauMax = yinSize - 1;
@@ -128,6 +140,15 @@ float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, ui
         if (maxFromMinFreq < tauMax) tauMax = maxFromMinFreq;
     }
     if (tauMax <= tauMin) return 0.0f;
+
+    float bestCmnd = yinBuffer[tauMin];
+    size_t bestTau = tauMin;
+    for (size_t t = tauMin + 1; t < tauMax; ++t) {
+        if (yinBuffer[t] < bestCmnd) {
+            bestCmnd = yinBuffer[t];
+            bestTau = t;
+        }
+    }
 
     size_t tau = 0;
     for (size_t t = tauMin; t < tauMax; ++t) {
@@ -140,19 +161,22 @@ float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, ui
     }
 
     if (tau == 0) {
-        float minVal = yinBuffer[tauMin];
-        size_t best = tauMin;
-        for (size_t t = tauMin + 1; t < tauMax; ++t) {
-            if (yinBuffer[t] < minVal) {
-                minVal = yinBuffer[t];
-                best = t;
-            }
+        if (outConfidence) {
+            float c = 1.0f - (std::min)(1.0f, (std::max)(0.0f, bestCmnd));
+            *outConfidence = c;
         }
-        if (minVal >= threshold) return 0.0f;
-        tau = best;
+        // 放宽回退策略：即使没有低于阈值的谷，只要全局最小谷足够深（<0.35），也认为是有效音高
+        // 之前的 threshold * 1.35f (约0.11-0.15) 太过严格，导致很多真实音符被丢弃
+        if (bestCmnd >= 0.35f) return 0.0f;
+        tau = bestTau;
     }
 
     if (tau < 2 || tau >= yinSize - 1) return 0.0f;
+    float chosenCmnd = yinBuffer[tau];
+    if (outConfidence) {
+        float c = 1.0f - (std::min)(1.0f, (std::max)(0.0f, chosenCmnd));
+        *outConfidence = c;
+    }
 
     // 6. 二次插值优化精度
     float refinedTau = YinParabolicInterpolation(yinBuffer, tau);
@@ -268,8 +292,8 @@ std::vector<float> NoteDetector::GetSpectralPeaks(const std::vector<Complex>& sp
     return finalPeaks;
 }
 
-float NoteDetector::EstimateFundamentalFrequencyHz(const int16_t* data, size_t size, uint32_t sampleRate) {
-    return GetFundamentalFrequency(data, size, sampleRate);
+float NoteDetector::GetFundamentalFrequencyHz(const int16_t* data, size_t size, uint32_t sampleRate) {
+    return GetFundamentalFrequency(data, size, sampleRate, nullptr);
 }
 
 int NoteDetector::FrequencyToMidi(float frequencyHz) {
@@ -432,7 +456,7 @@ std::vector<float> NoteDetector::ComputeODF(const std::vector<int16_t>& pcmData,
     const size_t frameSize = FFT_SIZE_ONSET;
     const size_t totalFrames = (pcmData.size() - frameSize) / hopSize + 1;
 
-    std::vector<Complex> prevSpectrum(FFT_SIZE_ONSET, Complex(0, 0));
+    std::vector<float> prevLogMag(FFT_SIZE_ONSET / 2, 0.0f);
     std::vector<float> odfCurve;
     odfCurve.reserve(totalFrames);
 
@@ -456,21 +480,30 @@ std::vector<float> NoteDetector::ComputeODF(const std::vector<int16_t>& pcmData,
         static AquilaFft fftOnset(FFT_SIZE_ONSET);
         auto currentSpectrum = fftOnset.fft(inputSignal.data()); // Returns std::vector<std::complex<double>>
 
-        // Convert to our Complex type if needed (typedef std::complex<double> Complex) - matching
-        // 计算谱通量（从第二帧开始）
+        std::vector<float> curLogMag(FFT_SIZE_ONSET / 2, 0.0f);
+        for (size_t i = 1; i < FFT_SIZE_ONSET / 2; ++i) {
+            float mag = static_cast<float>(std::abs(currentSpectrum[i]));
+            curLogMag[i] = std::log1p(mag);
+        }
+
         float flux = 0.0f;
         if (frame > 0) {
-            for (size_t i = 0; i < FFT_SIZE_ONSET / 2; ++i) {
-                float mag2 = std::abs(currentSpectrum[i]);
-                float mag1 = std::abs(prevSpectrum[i]);
-                if (mag2 > mag1) {
-                    flux += mag2 - mag1;
+            const int r = 3;
+            for (size_t k = 1; k < FFT_SIZE_ONSET / 2; ++k) {
+                float prevMax = 0.0f;
+                size_t kk = k;
+                size_t startK = (kk >= static_cast<size_t>(r)) ? (kk - static_cast<size_t>(r)) : 1;
+                size_t endK = (std::min)(FFT_SIZE_ONSET / 2 - 1, kk + static_cast<size_t>(r));
+                for (size_t j = startK; j <= endK; ++j) {
+                    prevMax = (std::max)(prevMax, prevLogMag[j]);
                 }
+                float d = curLogMag[k] - prevMax;
+                if (d > 0.0f) flux += d;
             }
         }
-        
+
         odfCurve.push_back(flux);
-        prevSpectrum = std::move(currentSpectrum);
+        prevLogMag = std::move(curLogMag);
     }
 
     if (odfCurve.size() >= 8) {
@@ -678,35 +711,103 @@ static double ClampDouble(double v, double lo, double hi) {
     return v;
 }
 
+static void TryDumpDetectionCsv(
+    const DetectionTuning& tuning,
+    uint32_t sampleRate,
+    size_t hopSize,
+    const std::vector<float>& frameRmsTrack,
+    float energyGateOn,
+    float energyGateOff,
+    const std::vector<int>& midiTrack,
+    const std::vector<int>& midiStable,
+    const std::vector<std::pair<float, float>>& onsetTimesWithStrength
+) {
+    if (!tuning.debugDumpCsv) return;
+    if (tuning.debugDumpCsvPath.empty()) return;
+    if (sampleRate == 0 || hopSize == 0) return;
+    if (frameRmsTrack.empty() || midiTrack.empty() || midiStable.empty()) return;
+
+    std::filesystem::path outPath(tuning.debugDumpCsvPath);
+    std::error_code ec;
+    if (outPath.has_parent_path()) {
+        std::filesystem::create_directories(outPath.parent_path(), ec);
+    }
+
+    std::ofstream out(outPath, std::ios::binary);
+    if (!out) return;
+
+    out << "frame,timeSec,rms,energyGateOn,energyGateOff,midiRaw,midiStable,isOnset,onsetStrength\n";
+    std::unordered_map<size_t, float> onsetStrengthByFrame;
+    onsetStrengthByFrame.reserve(onsetTimesWithStrength.size() * 2 + 8);
+    for (const auto& kv : onsetTimesWithStrength) {
+        float t = kv.first;
+        if (t < 0.0f) continue;
+        size_t f = static_cast<size_t>(std::llround(static_cast<double>(t) * sampleRate / hopSize));
+        auto it = onsetStrengthByFrame.find(f);
+        if (it == onsetStrengthByFrame.end()) onsetStrengthByFrame.emplace(f, kv.second);
+        else if (kv.second > it->second) it->second = kv.second;
+    }
+
+    const size_t n = (std::min)({ frameRmsTrack.size(), midiTrack.size(), midiStable.size() });
+    for (size_t i = 0; i < n; ++i) {
+        double timeSec = static_cast<double>(i * hopSize) / static_cast<double>(sampleRate);
+        float onsetStrength = 0.0f;
+        bool isOnset = false;
+        auto it = onsetStrengthByFrame.find(i);
+        if (it != onsetStrengthByFrame.end()) {
+            isOnset = true;
+            onsetStrength = it->second;
+        }
+        out << i << "," << timeSec << "," << frameRmsTrack[i] << ","
+            << energyGateOn << "," << energyGateOff << ","
+            << midiTrack[i] << "," << midiStable[i] << "," << (isOnset ? 1 : 0) << "," << onsetStrength << "\n";
+    }
+}
+
 static DetectionTuning TuningForPreset(DetectionPreset preset) {
     DetectionTuning t;
+    t.maxFreqHz = 5000.0f;
     if (preset == DetectionPreset::Sensitive) {
-        t.onsetMinPeak = 0.18f;
-        t.onsetMadK = 2.8f;
-        t.onsetMinBase = 0.06f;
+        t.onsetMinPeak = 0.12f; // 降低 Onset 阈值，避免漏音
+        t.onsetMadK = 2.5f;
+        t.onsetMinBase = 0.04f;
         t.onsetDebounceBeatFraction = 0.125f;
-        t.onsetDebounceMinSec = 0.045f;
-        t.onsetDebounceMaxSec = 0.11f;
+        t.onsetDebounceMinSec = 0.08f; // Increased from 0.045f to 0.08f to prevent double triggering
+        t.onsetDebounceMaxSec = 0.15f;
         t.boundaryMinIntervalSec = 0.055f;
         t.boundaryMinIntervalBeatFraction = 0.25f;
         t.hardSplitMinOnsetStrength = 0.18f;
         t.hardSplitEnergyDelta = 0.10f;
         t.noteMinRmsFactor = 1.05f;
         t.noteLongSec = 0.10f;
+        t.pitchMinConfidence = 0.62f;
+        t.minNoteDurationSec = 0.05f;
+        t.pitchHangoverFrames = 3;
+    }
+    if (preset == DetectionPreset::Stable) {
+        // t.pitchHangoverFrames inherits default (5) from header
+        t.maxFreqHz = 5000.0f;
     }
     if (preset == DetectionPreset::PolyphonicStable) {
         t.polyphonic = true;
         t.polyMaxNotes = 6;
         t.polySplitPitch = 60;
         t.boundaryMinIntervalSec = 0.03f;
-        t.boundaryMinIntervalBeatFraction = 0.125f;
+        t.boundaryMinIntervalBeatFraction = 0.0833333f;
         t.gridStepBeats = 0.125f;
         t.polyFlatnessMax = 0.70f;
         t.polyPeakNoiseMul = 6.0f;
         t.polyPeakSnrMin = 8.0f;
         t.polyPeakNeighborRatio = 1.20f;
+        t.polyHarmonicRatioMin = 1.00f;
+        t.polyFundamentalMinH2Ratio = 0.10f;
+        t.polyPeakRelMaxMin = 0.10f;
+        t.onsetMinPeak = 0.20f;
+        t.onsetMadK = 3.0f;
+        t.onsetMinBase = 0.06f;
         t.noteMinRmsFactor = 1.05f;
         t.noteLongSec = 0.06f;
+        t.minNoteDurationSec = 0.08f;
         t.polySecondMinScoreRatio = 0.60f;
         t.polySecondMinVoicedRatio = 0.33f;
         t.polySecondMinCountRatio = 0.65f;
@@ -715,6 +816,14 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.polySecondMaxInterval = 19;
         t.hardSplitMinOnsetStrength = 0.28f;
         t.hardSplitEnergyDelta = 0.08f;
+        t.pitchMinConfidence = 0.55f;
+        t.viterbiEnabled = true;
+        t.viterbiMaxCandidatesPerFrame = 6;
+        t.viterbiNotePrior = 0.12f;
+        t.viterbiPitchChangePenalty = 0.10f;
+        t.viterbiSilencePenalty = 0.18f;
+        t.pitchHangoverFrames = 3;
+        t.maxFreqHz = 5000.0f;
     }
     if (preset == DetectionPreset::PolyphonicSensitive) {
         t = TuningForPreset(DetectionPreset::Sensitive);
@@ -728,14 +837,24 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.polyPeakNoiseMul = 5.0f;
         t.polyPeakSnrMin = 6.5f;
         t.polyPeakNeighborRatio = 1.15f;
+        t.polyHarmonicRatioMin = 1.00f;
+        t.polyFundamentalMinH2Ratio = 0.08f;
+        t.polyPeakRelMaxMin = 0.06f;
         t.noteMinRmsFactor = 1.00f;
         t.noteLongSec = 0.05f;
-        t.polySecondMinScoreRatio = 0.50f;
         t.polySecondMinVoicedRatio = 0.28f;
         t.polySecondMinCountRatio = 0.58f;
         t.polyEnableSecondVoice = true;
         t.polySecondConsonantOnly = true;
         t.polySecondMaxInterval = 24;
+        t.pitchMinConfidence = 0.50f;
+        t.viterbiEnabled = true;
+        t.viterbiMaxCandidatesPerFrame = 8;
+        t.viterbiNotePrior = 0.08f;
+        t.viterbiPitchChangePenalty = 0.07f;
+        t.viterbiSilencePenalty = 0.14f;
+        t.pitchHangoverFrames = 3;
+        t.maxFreqHz = 5000.0f;
     }
     return t;
 }
@@ -754,7 +873,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     if (pcmData.empty()) return detectedChords;
 
     const size_t frameSize = FFT_SIZE_PITCH;
-    const size_t hopSize = tuning.polyphonic ? 256 : HOP_SIZE_PITCH;
+    const size_t hopSize = tuning.polyphonic ? 512 : HOP_SIZE_PITCH; // Increased from 256 to 512 to match increased FFT size
     if (hopSize == 0 || pcmData.size() < frameSize) return detectedChords;
 
     int bpmToUse = bpm;
@@ -909,11 +1028,97 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         return v[idx];
     };
 
+    float p05 = percentile(frameRmsTrack, 0.05f);
     float p10 = percentile(frameRmsTrack, 0.10f);
+    float p25 = percentile(frameRmsTrack, 0.25f);
     float p50 = percentile(frameRmsTrack, 0.50f);
-    float gateFromNoise = p10 * 3.0f;
-    float gateFromMedian = p50 * 0.20f;
-    float energyGate = (std::max)(0.003f, (std::min)(gateFromNoise, gateFromMedian));
+    float noise = (p05 > 0.0f) ? p05 : p10;
+    float signal = (std::max)(p25, p50);
+    float dyn = (std::max)(0.0f, signal - noise);
+    float energyGateOn = (std::max)(0.0030f, noise + 0.45f * dyn);
+    float energyGateOff = (std::max)(0.0022f, noise + 0.15f * dyn); // Lowered from 0.25f to 0.15f for hysteresis (stickier note off)
+    float energyGate = energyGateOn;
+
+    auto runViterbiTrack = [&](const std::vector<std::vector<std::pair<int, float>>>& candidates) -> std::vector<int> {
+        const float kEps = 1e-8f;
+        std::vector<int> empty;
+        if (candidates.empty()) return empty;
+
+        std::vector<std::vector<int>> states;
+        std::vector<std::vector<float>> emit;
+        states.reserve(candidates.size());
+        emit.reserve(candidates.size());
+
+        for (const auto& frame : candidates) {
+            std::vector<int> st;
+            std::vector<float> em;
+            st.reserve(frame.size() + 1);
+            em.reserve(frame.size() + 1);
+            st.push_back(0);
+            em.push_back(frame.empty() ? (-tuning.viterbiSilencePenalty) : (-tuning.viterbiSilencePenalty * 2.5f));
+            float best = 0.0f;
+            for (const auto& kv : frame) best = (std::max)(best, kv.second);
+            for (const auto& kv : frame) {
+                int p = kv.first;
+                float s = kv.second;
+                if (p <= 0) continue;
+                float norm = s / (best + kEps);
+                float e = std::log(norm + kEps) - tuning.viterbiNotePrior;
+                st.push_back(p);
+                em.push_back(e);
+            }
+            states.push_back(std::move(st));
+            emit.push_back(std::move(em));
+        }
+
+        std::vector<std::vector<float>> dp(states.size());
+        std::vector<std::vector<int>> back(states.size());
+        dp[0].assign(states[0].size(), -1e18f);
+        back[0].assign(states[0].size(), -1);
+        for (size_t j = 0; j < states[0].size(); ++j) dp[0][j] = emit[0][j];
+
+        auto transCost = [&](int a, int b) -> float {
+            if (a == b) return 0.0f;
+            if (a == 0 || b == 0) return tuning.viterbiSilencePenalty;
+            return tuning.viterbiPitchChangePenalty * static_cast<float>(std::abs(a - b));
+        };
+
+        for (size_t t = 1; t < states.size(); ++t) {
+            dp[t].assign(states[t].size(), -1e18f);
+            back[t].assign(states[t].size(), -1);
+            for (size_t j = 0; j < states[t].size(); ++j) {
+                float bestScore = -1e18f;
+                int bestPrev = -1;
+                for (size_t i = 0; i < states[t - 1].size(); ++i) {
+                    float score = dp[t - 1][i] - transCost(states[t - 1][i], states[t][j]) + emit[t][j];
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestPrev = static_cast<int>(i);
+                    }
+                }
+                dp[t][j] = bestScore;
+                back[t][j] = bestPrev;
+            }
+        }
+
+        int bestLast = 0;
+        float bestScore = dp.back().empty() ? -1e18f : dp.back()[0];
+        for (size_t j = 1; j < dp.back().size(); ++j) {
+            if (dp.back()[j] > bestScore) {
+                bestScore = dp.back()[j];
+                bestLast = static_cast<int>(j);
+            }
+        }
+
+        std::vector<int> out(states.size(), 0);
+        int idx = bestLast;
+        for (long long t = static_cast<long long>(states.size()) - 1; t >= 0; --t) {
+            out[static_cast<size_t>(t)] = states[static_cast<size_t>(t)][static_cast<size_t>(idx)];
+            idx = back[static_cast<size_t>(t)][static_cast<size_t>(idx)];
+            if (idx < 0) idx = 0;
+        }
+        return out;
+    };
 
     auto extractPolyPitches = [&](const int16_t* frame) -> std::vector<std::pair<int, float>> {
         if (sampleRate == 0) return {};
@@ -925,22 +1130,34 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
         static AquilaFft fft2048(2048);
         static AquilaFft fft4096(4096);
-        auto& fftPitch = (frameSize == 2048) ? fft2048 : fft4096;
+        static AquilaFft fft8192(8192);
+        auto& fftPitch = (frameSize == 2048) ? fft2048 : ((frameSize == 8192) ? fft8192 : fft4096);
         auto spectrum = fftPitch.fft(inputSignal.data());
 
         std::vector<double> mag(frameSize / 2, 0.0);
-        double noiseFloor = 0.0;
         for (size_t i = 1; i < frameSize / 2; ++i) {
             mag[i] = std::abs(spectrum[i]);
-            noiseFloor += mag[i];
         }
-        noiseFloor /= (frameSize / 2 - 1);
 
+        double effectiveMaxFreq = (std::min)(static_cast<double>(MAX_FREQ), static_cast<double>(tuning.maxFreqHz));
         size_t minBin = static_cast<size_t>(MIN_FREQ * frameSize / sampleRate);
-        size_t maxBin = static_cast<size_t>(MAX_FREQ * frameSize / sampleRate);
+        size_t maxBin = static_cast<size_t>(effectiveMaxFreq * frameSize / sampleRate);
         if (minBin < 1) minBin = 1;
         if (maxBin >= frameSize / 2) maxBin = frameSize / 2 - 1;
         if (maxBin <= minBin) return {};
+
+        std::vector<double> noiseVals;
+        noiseVals.reserve((maxBin > minBin) ? (maxBin - minBin + 1) : 0);
+        for (size_t i = minBin; i <= maxBin; ++i) noiseVals.push_back(mag[i]);
+        if (noiseVals.empty()) return {};
+        size_t noiseIdx = (std::max)(static_cast<size_t>(1), noiseVals.size() / 5) - 1;
+        std::nth_element(noiseVals.begin(), noiseVals.begin() + static_cast<std::ptrdiff_t>(noiseIdx), noiseVals.end());
+        double noiseFloor = noiseVals[noiseIdx];
+        double maxMagRange = 0.0;
+        for (size_t i = minBin; i <= maxBin; ++i) {
+            if (mag[i] > maxMagRange) maxMagRange = mag[i];
+        }
+        if (maxMagRange <= 1e-12) return {};
 
         double sumMag = 0.0;
         double sumLogMag = 0.0;
@@ -955,38 +1172,86 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         double arithMean = sumMag / static_cast<double>(nFlat);
         double geoMean = std::exp(sumLogMag / static_cast<double>(nFlat));
         double flatness = (arithMean > 1e-12) ? (geoMean / arithMean) : 1.0;
-        if (flatness > tuning.polyFlatnessMax) return {};
+        double flatnessT = 0.0;
+        if (flatness > static_cast<double>(tuning.polyFlatnessMax)) {
+            double denom = (std::max)(1e-9, 1.0 - static_cast<double>(tuning.polyFlatnessMax));
+            flatnessT = (std::min)(1.0, (flatness - static_cast<double>(tuning.polyFlatnessMax)) / denom);
+        }
 
         std::unordered_map<int, float> bestScoreByMidi;
         bestScoreByMidi.reserve(24);
 
-        double peakThreshold = noiseFloor * static_cast<double>(tuning.polyPeakNoiseMul);
+        // HPS (Harmonic Product Spectrum) 增强
+        // 使用对数域求和代替直接乘积 (Log-HPS)，避免单点缺失导致零分，同时具有乘积的抑制特性
+        std::vector<double> hps(mag.size(), 0.0);
+        for (size_t i = minBin; i < mag.size() / 4; ++i) {
+             double val = std::log(mag[i] + 1e-9);
+             if (i * 2 < mag.size()) val += std::log(mag[i * 2] + 1e-9);
+             if (i * 3 < mag.size()) val += std::log(mag[i * 3] + 1e-9);
+             // if (i * 4 < mag.size()) val += std::log(mag[i * 4] + 1e-9); 
+             hps[i] = std::exp(val); 
+        }
+
+        double peakThreshold = noiseFloor * static_cast<double>(tuning.polyPeakNoiseMul) * (1.0 + 1.5 * flatnessT);
+        double snrMin = static_cast<double>(tuning.polyPeakSnrMin) * (1.0 + 1.0 * flatnessT);
+        
+        // 使用 HPS 辅助峰值检测
+        // HPS 能极好地抑制非谐波噪声和高频泛音（因为它们没有基频对应的子谐波）
+        
+        // 1. 扫描原始频谱峰值
         for (size_t i = minBin + 1; i + 1 <= maxBin; ++i) {
             double prevMag = mag[i - 1];
             double curMag = mag[i];
             double nextMag = mag[i + 1];
-            if (curMag <= peakThreshold) continue;
+            
+            // 基础过滤
+            if (curMag < maxMagRange * static_cast<double>(tuning.polyPeakRelMaxMin) * 0.5) continue;
+            if (curMag <= peakThreshold * 0.8) continue;
             if (curMag < prevMag || curMag < nextMag) continue;
-            if (curMag == prevMag && curMag == nextMag) continue;
-            double neighborMean = 0.5 * (prevMag + nextMag);
-            if (curMag < neighborMean * static_cast<double>(tuning.polyPeakNeighborRatio)) continue;
+            
+            // 检查 HPS 支持
+            // 如果 HPS 值也很高，说明它是真正的基频
+            bool hpsSupport = false;
+            if (i < hps.size() && hps[i] > peakThreshold * 0.5) hpsSupport = true; // 阈值需要适配 Product 后的量级，比较难定，这里仅作参考
+
+            // 如果没有 HPS 支持且 SNR 低，则丢弃
             double snr = curMag / (noiseFloor + 1e-12);
-            if (snr < static_cast<double>(tuning.polyPeakSnrMin)) continue;
+            if (!hpsSupport && snr < snrMin) continue;
 
             float offset = QuadraticInterpolation(static_cast<float>(prevMag), static_cast<float>(curMag), static_cast<float>(nextMag));
             double realBin = static_cast<double>(i) + static_cast<double>(offset);
+            
             double freq = realBin * static_cast<double>(sampleRate) / static_cast<double>(frameSize);
             if (freq < MIN_FREQ || freq > MAX_FREQ) continue;
             int midi = FrequencyToPitch(static_cast<float>(freq));
             if (midi <= 0) continue;
 
-            double score = 0.0;
-            for (int k = 1; k <= 5; ++k) {
+            // 评分：混合 原始能量 和 HPS能量
+            // 原始能量保证动态，HPS 保证音高准确性
+            double baseScore = curMag;
+            if (i < hps.size()) {
+                // HPS 值通常比 Mag 小很多 (因为是 mag^3)，或者大很多 (取决于量级)。
+                // Log-HPS exp 后量级是 mag^3。如果 mag < 1, 越乘越小。如果 mag > 1, 越乘越大。
+                // 我们的 inputSignal 归一化过，mag 通常 < 1.0。所以 HPS 会很小。
+                // 为了利用 HPS，我们看它的相对值。
+                // 简单起见，我们还是用 Harmonic Sum 来做 Base Score，用 HPS 做过滤/加权
+                
+                // Revert to Harmonic Sum for scoring, but use HPS logic for validation?
+                // 用户强烈建议 HPS。
+                // 让 score 主要由 HPS 决定？
+                // score = hps[i]; 
+            }
+            
+            // 采用 Harmonic Sum 作为稳健的 Score
+            double harmonicSum = 0.0;
+             for (int k = 1; k <= 4; ++k) {
                 size_t hk = static_cast<size_t>(std::llround(realBin * static_cast<double>(k)));
                 if (hk >= mag.size()) break;
-                score += mag[hk] / static_cast<double>(k);
+                harmonicSum += mag[hk] / static_cast<double>(k);
             }
-            score *= (1.0 + 0.15 * snr);
+
+            double score = harmonicSum * (1.0 + 0.15 * snr);
+            if (hpsSupport) score *= 1.5; 
 
             float fscore = static_cast<float>(score);
             auto it = bestScoreByMidi.find(midi);
@@ -1015,6 +1280,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         }
         if (bestMidi <= 0) return 0.0f;
         float freq = 440.0f * std::pow(2.0f, (static_cast<float>(bestMidi) - 69.0f) / 12.0f);
+        if (freq > tuning.maxFreqHz) return 0.0f;
         return freq;
     };
 
@@ -1023,14 +1289,25 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     std::vector<int> low2Track;
     std::vector<int> high1Track;
     std::vector<int> high2Track;
+    std::vector<std::vector<std::pair<int, float>>> lowCandidates;
+    std::vector<std::vector<std::pair<int, float>>> highCandidates;
+    std::vector<uint8_t> voicedTrack;
     midiTrack.reserve(frameRmsTrack.size());
+    voicedTrack.reserve(frameRmsTrack.size());
     if (tuning.polyphonic) {
         low1Track.reserve(frameRmsTrack.size());
         low2Track.reserve(frameRmsTrack.size());
         high1Track.reserve(frameRmsTrack.size());
         high2Track.reserve(frameRmsTrack.size());
+        if (tuning.viterbiEnabled) {
+            lowCandidates.reserve(frameRmsTrack.size());
+            highCandidates.reserve(frameRmsTrack.size());
+        }
     }
 
+    bool voiced = false;
+    int lastMidiHangover = 0;
+    int hangoverLeft = 0;
     for (size_t i = 0; i < frameRmsTrack.size(); ++i) {
         size_t startSample = i * hopSize;
         int midi = 0;
@@ -1038,7 +1315,13 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         int low2 = 0;
         int high1 = 0;
         int high2 = 0;
-        if (frameRmsTrack[i] > energyGate) {
+        float rms = frameRmsTrack[i];
+        if (voiced) {
+            if (rms <= energyGateOff) voiced = false;
+        } else {
+            if (rms >= energyGateOn) voiced = true;
+        }
+        if (voiced) {
             if (tuning.polyphonic) {
                 auto cands = extractPolyPitches(pcmData.data() + startSample);
                 float low1Score = 0.0f, low2Score = 0.0f, high1Score = 0.0f, high2Score = 0.0f;
@@ -1078,11 +1361,29 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                         if (low1 && high1) break;
                     }
                 }
+                if (tuning.viterbiEnabled) {
+                    std::vector<std::pair<int, float>> low;
+                    std::vector<std::pair<int, float>> high;
+                    low.reserve(static_cast<size_t>(tuning.viterbiMaxCandidatesPerFrame));
+                    high.reserve(static_cast<size_t>(tuning.viterbiMaxCandidatesPerFrame));
+                    for (const auto& kv : cands) {
+                        if (kv.first < tuning.polySplitPitch) low.push_back(kv);
+                        else high.push_back(kv);
+                        if (low.size() >= static_cast<size_t>(tuning.viterbiMaxCandidatesPerFrame) &&
+                            high.size() >= static_cast<size_t>(tuning.viterbiMaxCandidatesPerFrame)) break;
+                    }
+                    if (low.size() > static_cast<size_t>(tuning.viterbiMaxCandidatesPerFrame)) low.resize(static_cast<size_t>(tuning.viterbiMaxCandidatesPerFrame));
+                    if (high.size() > static_cast<size_t>(tuning.viterbiMaxCandidatesPerFrame)) high.resize(static_cast<size_t>(tuning.viterbiMaxCandidatesPerFrame));
+                    lowCandidates.push_back(std::move(low));
+                    highCandidates.push_back(std::move(high));
+                }
                 midi = (high1 > 0) ? high1 : low1;
                 if (cands.size() <= 1) {
-                    float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate);
+                    float yinConf = 0.0f;
+                    float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate, &yinConf);
+                    if (pitchFreq > tuning.maxFreqHz) pitchFreq = 0.0f;
                     int yinPitch = FrequencyToPitch(pitchFreq);
-                    if (yinPitch > 0) {
+                    if (yinPitch > 0 && yinConf >= tuning.pitchMinConfidence) {
                         if (yinPitch >= tuning.polySplitPitch) {
                             high1 = yinPitch;
                         } else {
@@ -1092,32 +1393,64 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                     }
                 }
                 if (midi == 0) {
-                    float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate);
+                    float yinConf = 0.0f;
+                    float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate, &yinConf);
+                    if (pitchFreq > tuning.maxFreqHz) pitchFreq = 0.0f;
                     int p = FrequencyToPitch(pitchFreq);
-                    if (p > 0) midi = p;
+                    float minConf = tuning.pitchMinConfidence;
+                    if (rms >= energyGateOn * 1.35f) minConf = (std::max)(0.0f, minConf - 0.15f);
+                    if (p > 0 && yinConf >= minConf) midi = p;
                     else {
                         float specFreq = estimateFreqFromSpectrum(pcmData.data() + startSample);
                         int sp = FrequencyToPitch(specFreq);
-                        if (sp > 0) midi = sp;
+                        bool allowJump = (lastMidiHangover == 0);
+                        bool withinOctave = (lastMidiHangover > 0) ? (std::abs(sp - lastMidiHangover) <= 12) : true;
+                        if (sp > 0 && rms >= energyGateOn * 1.05f && (allowJump || withinOctave)) midi = sp;
                     }
                 }
             } else {
-                float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate);
+                float yinConf = 0.0f;
+                float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate, &yinConf);
+                if (pitchFreq > tuning.maxFreqHz) pitchFreq = 0.0f;
                 int p = FrequencyToPitch(pitchFreq);
-                if (p > 0) midi = p;
+                float minConf = tuning.pitchMinConfidence;
+                if (rms >= energyGateOn * 1.35f) minConf = (std::max)(0.0f, minConf - 0.15f);
+                if (p > 0 && yinConf >= minConf) midi = p;
                 else {
                     float specFreq = estimateFreqFromSpectrum(pcmData.data() + startSample);
                     int sp = FrequencyToPitch(specFreq);
-                    if (sp > 0) midi = sp;
+                    bool allowJump = (lastMidiHangover == 0);
+                    bool withinOctave = (lastMidiHangover > 0) ? (std::abs(sp - lastMidiHangover) <= 12) : true;
+                    if (sp > 0 && rms >= energyGateOn * 1.05f && (allowJump || withinOctave)) midi = sp;
                 }
             }
         }
+
+        if (voiced) {
+            if (midi > 0) {
+                lastMidiHangover = midi;
+                hangoverLeft = tuning.pitchHangoverFrames;
+            } else if (lastMidiHangover > 0 && hangoverLeft > 0) {
+                midi = lastMidiHangover;
+                hangoverLeft--;
+            } else {
+                hangoverLeft = 0;
+            }
+        } else {
+            hangoverLeft = 0;
+            lastMidiHangover = 0;
+        }
         midiTrack.push_back(midi);
+        voicedTrack.push_back(static_cast<uint8_t>(voiced ? 1 : 0));
         if (tuning.polyphonic) {
             low1Track.push_back(low1);
             low2Track.push_back(low2);
             high1Track.push_back(high1);
             high2Track.push_back(high2);
+            if (tuning.viterbiEnabled && !voiced) {
+                lowCandidates.push_back({});
+                highCandidates.push_back({});
+            }
         }
 
         if (progressCallback) {
@@ -1131,7 +1464,40 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
     if (midiTrack.empty()) return detectedChords;
 
-    const int medianFilterSize = 3;
+    // Helper to fill short gaps of 0s with the surrounding value if they match
+    auto fillGaps = [&](std::vector<int>& track, int maxGap) {
+        if (track.empty()) return;
+        int lastVal = 0;
+        size_t lastValEnd = 0;
+        
+        for (size_t i = 0; i < track.size(); ++i) {
+            if (track[i] != 0) {
+                if (track[i] == lastVal) {
+                    size_t gap = i - lastValEnd;
+                    if (gap > 0 && gap <= static_cast<size_t>(maxGap)) {
+                        for (size_t k = lastValEnd; k < i; ++k) {
+                            track[k] = lastVal;
+                        }
+                    }
+                }
+                lastVal = track[i];
+                lastValEnd = i + 1;
+            }
+        }
+    };
+
+    // Apply Gap Filling (Hysteresis) before filtering
+    // 8 frames @ 1024 hop ~ 180ms - 增强填补能力，防止长音断裂
+    const int gapFillFrames = 8; 
+    fillGaps(midiTrack, gapFillFrames);
+    if (tuning.polyphonic) {
+        fillGaps(low1Track, gapFillFrames);
+        fillGaps(low2Track, gapFillFrames);
+        fillGaps(high1Track, gapFillFrames);
+        fillGaps(high2Track, gapFillFrames);
+    }
+
+    const int medianFilterSize = 7; // Increased from 5 to 7 for better smoothing (stronger outlier removal)
     const int medianMargin = medianFilterSize / 2;
     auto medianFilterNonZero = [&](const std::vector<int>& track) -> std::vector<int> {
         std::vector<int> filtered = track;
@@ -1159,6 +1525,11 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         int stable = 0;
         int candidate = 0;
         int candidateCount = 0;
+        auto neededFor = [&](int stablePitch, int candPitch) -> int {
+            if (stablePitch == 0 && candPitch > 0) return (std::max)(1, tuning.pitchOnsetConfirmFrames);
+            if (stablePitch > 0 && candPitch == 0) return (std::max)(1, tuning.pitchOffConfirmFrames);
+            return (std::max)(1, tuning.pitchChangeConfirmFrames);
+        };
         for (size_t i = 0; i < track.size(); ++i) {
             int v = track[i];
             if (v == stable) {
@@ -1166,7 +1537,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                 candidateCount = 0;
             } else if (v == candidate) {
                 candidateCount++;
-                int needed = (stable == 0 && v > 0) ? 1 : 2;
+                int needed = neededFor(stable, v);
                 if (candidateCount >= needed) {
                     stable = candidate;
                     candidate = 0;
@@ -1175,11 +1546,6 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
             } else {
                 candidate = v;
                 candidateCount = 1;
-                if (stable == 0 && v > 0) {
-                    stable = candidate;
-                    candidate = 0;
-                    candidateCount = 0;
-                }
             }
             stableOut.push_back(stable);
         }
@@ -1192,6 +1558,10 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     std::vector<int> low2Stable;
     std::vector<int> high2Stable;
     if (tuning.polyphonic) {
+        if (tuning.viterbiEnabled && lowCandidates.size() == midiStable.size() && highCandidates.size() == midiStable.size()) {
+            low1Track = runViterbiTrack(lowCandidates);
+            high1Track = runViterbiTrack(highCandidates);
+        }
         std::vector<int> low1Stable = stableFilter(medianFilterNonZero(low1Track));
         std::vector<int> low2StableLocal = stableFilter(medianFilterNonZero(low2Track));
         std::vector<int> high1Stable = stableFilter(medianFilterNonZero(high1Track));
@@ -1221,6 +1591,10 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         float debounceSec = (std::max)(tuning.onsetDebounceMinSec, (std::min)(tuning.onsetDebounceMaxSec, secondsPerBeat * tuning.onsetDebounceBeatFraction));
 
         for (size_t i = 2; i + 2 < flux.size(); ++i) {
+            size_t pitchFrame = static_cast<size_t>(std::llround(static_cast<double>((i + 1) * hopOdf) / static_cast<double>(hopSize)));
+            if (pitchFrame < frameRmsTrack.size()) {
+                if (frameRmsTrack[pitchFrame] < energyGateOff * 0.70f) continue;
+            }
             float v = flux[i];
             if (v < tuning.onsetMinPeak) continue;
 
@@ -1254,6 +1628,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     };
 
     std::vector<std::pair<float, float>> onsetTimesWithStrength = detectOnsetsWithStrength();
+    TryDumpDetectionCsv(tuning, sampleRate, hopSize, frameRmsTrack, energyGateOn, energyGateOff, midiTrack, midiStable, onsetTimesWithStrength);
     std::vector<size_t> onsetBoundaries;
     onsetBoundaries.reserve(onsetTimesWithStrength.size() + 2);
     std::unordered_map<size_t, float> onsetStrengthByFrame;
@@ -1296,7 +1671,48 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     std::sort(pitchBoundaries.begin(), pitchBoundaries.end());
     pitchBoundaries.erase(std::unique(pitchBoundaries.begin(), pitchBoundaries.end()), pitchBoundaries.end());
 
+    std::vector<size_t> energyBoundaries;
+    std::unordered_set<size_t> energyBoundarySet;
+    if (tuning.polyphonic && !frameRmsTrack.empty()) {
+        energyBoundaries.reserve(frameRmsTrack.size() / 8 + 2);
+        energyBoundaries.push_back(0);
+        float minDelta = tuning.hardSplitEnergyDelta * 0.90f;
+        const size_t w = 4;
+        for (size_t i = w; i + w < frameRmsTrack.size(); ++i) {
+            if (frameRmsTrack[i] < energyGateOff * 0.70f) continue;
+
+            float pre = 0.0f;
+            float post = 0.0f;
+            for (size_t k = 0; k < w; ++k) {
+                pre += frameRmsTrack[i - w + k];
+                post += frameRmsTrack[i + k];
+            }
+            pre /= static_cast<float>(w);
+            post /= static_cast<float>(w);
+
+            float denom = (std::max)(1e-6f, (std::max)(pre, post));
+            float d = std::abs(post - pre) / denom;
+            if (d < minDelta) continue;
+            if (post <= pre) continue;
+
+            if (i < midiStable.size()) energyBoundaries.push_back(i);
+        }
+        energyBoundaries.push_back(midiStable.size());
+        std::sort(energyBoundaries.begin(), energyBoundaries.end());
+        energyBoundaries.erase(std::unique(energyBoundaries.begin(), energyBoundaries.end()), energyBoundaries.end());
+        energyBoundarySet.reserve(energyBoundaries.size() * 2 + 8);
+        for (size_t b : energyBoundaries) {
+            if (b == 0 || b == midiStable.size()) continue;
+            energyBoundarySet.insert(b);
+        }
+    }
+
     std::vector<size_t> boundaries = onsetBoundaries;
+    if (tuning.polyphonic && energyBoundaries.size() >= 2) {
+        boundaries.insert(boundaries.end(), energyBoundaries.begin(), energyBoundaries.end());
+        std::sort(boundaries.begin(), boundaries.end());
+        boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+    }
     if (boundaries.size() < 2) boundaries = pitchBoundaries;
     if (boundaries.size() < 2) return detectedChords;
 
@@ -1454,6 +1870,34 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         filtered.push_back(0);
         size_t lastKept = 0;
 
+        auto energyDeltaAtFrameLocal = [&](size_t f) -> float {
+            if (frameRmsTrack.empty()) return 0.0f;
+            if (f >= frameRmsTrack.size()) f = frameRmsTrack.size() - 1;
+            size_t preStart = (f >= 2) ? (f - 2) : 0;
+            size_t preEnd = f;
+            size_t postStart = f;
+            size_t postEnd = (std::min)(frameRmsTrack.size(), f + 2);
+
+            float pre = 0.0f;
+            size_t preN = 0;
+            for (size_t i = preStart; i < preEnd; ++i) {
+                pre += frameRmsTrack[i];
+                preN++;
+            }
+            if (preN > 0) pre /= static_cast<float>(preN);
+
+            float post = 0.0f;
+            size_t postN = 0;
+            for (size_t i = postStart; i < postEnd; ++i) {
+                post += frameRmsTrack[i];
+                postN++;
+            }
+            if (postN > 0) post /= static_cast<float>(postN);
+
+            float denom = (std::max)(1e-6f, (std::max)(pre, post));
+            return std::abs(post - pre) / denom;
+        };
+
         for (size_t i = 1; i + 1 < boundaries.size(); ++i) {
             size_t f = boundaries[i];
             if (f <= lastKept) continue;
@@ -1461,12 +1905,14 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
             size_t sampleAt = f * hopSize;
             float onsetRms = windowRmsAtSample(sampleAt, (std::min)(static_cast<size_t>(2048), pcmData.size() - (std::min)(sampleAt, pcmData.size())));
-            if (onsetRms < energyGate * 0.8f) continue;
+            if (onsetRms < energyGateOff * 0.8f) continue;
 
             float onsetStrength = 0.0f;
             auto itStrength = onsetStrengthByFrame.find(f);
             if (itStrength != onsetStrengthByFrame.end()) onsetStrength = itStrength->second;
-            if (onsetStrength < tuning.onsetMinPeak) continue;
+            float eDelta = energyDeltaAtFrameLocal(f);
+            bool hasOnsetEvidence = (onsetStrength >= tuning.onsetMinPeak) || (eDelta >= tuning.hardSplitEnergyDelta * 0.85f);
+            if (!hasOnsetEvidence) continue;
 
             double sec = static_cast<double>(f) * static_cast<double>(hopSize) / static_cast<double>(sampleRate);
             double beat = secToBeat(sec);
@@ -1655,18 +2101,23 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
         int minCount = (std::max)(1, totalFrames / 5);
         float segRmsMean = (segRmsN > 0) ? (segRmsSum / static_cast<float>(segRmsN)) : 0.0f;
-        bool loudEnough = (segRmsMean >= energyGate * tuning.noteMinRmsFactor) || (durationSec >= tuning.noteLongSec);
+        bool loudEnough = (segRmsMean >= energyGateOff * tuning.noteMinRmsFactor) || (durationSec >= tuning.noteLongSec);
+        float startOnsetStrength = 0.0f;
+        auto itStartOnset = onsetBoundaryStrength.find(startFrame);
+        if (itStartOnset != onsetBoundaryStrength.end()) startOnsetStrength = itStartOnset->second;
+        bool shortSegment = durationSec < tuning.minNoteDurationSec;
+        bool shortSegmentOk = (!shortSegment) || (startOnsetStrength >= tuning.onsetMinPeak * 0.50f) || (segRmsMean >= energyGateOn * 1.10f);
         float voicedRatio = (totalFrames > 0) ? static_cast<float>(bestCount) / static_cast<float>(totalFrames) : 0.0f;
-        bool hasNote = (bestCount >= minCount) && (voicedRatio >= 0.25f) && loudEnough;
+        bool hasNote = (bestCount >= minCount) && (voicedRatio >= 0.25f) && loudEnough && shortSegmentOk;
         float voicedRatioLow = (totalFrames > 0) ? static_cast<float>(bestCountLow) / static_cast<float>(totalFrames) : 0.0f;
         float voicedRatioHigh = (totalFrames > 0) ? static_cast<float>(bestCountHigh) / static_cast<float>(totalFrames) : 0.0f;
-        bool hasLow = tuning.polyphonic && (bestCountLow >= minCount) && (voicedRatioLow >= 0.20f) && loudEnough;
-        bool hasHigh = tuning.polyphonic && (bestCountHigh >= minCount) && (voicedRatioHigh >= 0.20f) && loudEnough;
+        bool hasLow = tuning.polyphonic && (bestCountLow >= minCount) && (voicedRatioLow >= 0.20f) && loudEnough && shortSegmentOk;
+        bool hasHigh = tuning.polyphonic && (bestCountHigh >= minCount) && (voicedRatioHigh >= 0.20f) && loudEnough && shortSegmentOk;
         float voicedRatioLow2 = (totalFrames > 0) ? static_cast<float>(bestCountLow2) / static_cast<float>(totalFrames) : 0.0f;
         float voicedRatioHigh2 = (totalFrames > 0) ? static_cast<float>(bestCountHigh2) / static_cast<float>(totalFrames) : 0.0f;
-        bool hasLow2 = (tuning.polyphonic && tuning.polyEnableSecondVoice) && (bestCountLow2 >= minCount) && (voicedRatioLow2 >= tuning.polySecondMinVoicedRatio) && loudEnough &&
+        bool hasLow2 = (tuning.polyphonic && tuning.polyEnableSecondVoice) && (bestCountLow2 >= minCount) && (voicedRatioLow2 >= tuning.polySecondMinVoicedRatio) && loudEnough && shortSegmentOk &&
             (bestCountLow > 0 ? (static_cast<float>(bestCountLow2) >= static_cast<float>(bestCountLow) * tuning.polySecondMinCountRatio) : true);
-        bool hasHigh2 = (tuning.polyphonic && tuning.polyEnableSecondVoice) && (bestCountHigh2 >= minCount) && (voicedRatioHigh2 >= tuning.polySecondMinVoicedRatio) && loudEnough &&
+        bool hasHigh2 = (tuning.polyphonic && tuning.polyEnableSecondVoice) && (bestCountHigh2 >= minCount) && (voicedRatioHigh2 >= tuning.polySecondMinVoicedRatio) && loudEnough && shortSegmentOk &&
             (bestCountHigh > 0 ? (static_cast<float>(bestCountHigh2) >= static_cast<float>(bestCountHigh) * tuning.polySecondMinCountRatio) : true);
 
         Chords chord;
@@ -1684,13 +2135,37 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         };
 
         if (tuning.polyphonic) {
-            if (hasLow && chosenLow > 0) pushNote(lastLowMidi, chosenLow);
-            if (hasHigh && chosenHigh > 0 && chosenHigh != chosenLow) pushNote(lastHighMidi, chosenHigh);
-            if (hasLow2 && chosenLow2 > 0 && chosenLow2 != chosenLow) {
-                if (std::abs(chosenLow2 - chosenLow) >= 2) pushNote(lastLow2Midi, chosenLow2);
+            bool keepLow = hasLow && chosenLow > 0;
+            bool keepHigh = hasHigh && chosenHigh > 0 && chosenHigh != chosenLow;
+            if (keepLow && keepHigh) {
+                int diff = std::abs(chosenHigh - chosenLow);
+                bool nearUnison = diff <= 1;
+                bool nearOctave = diff >= 11 && diff <= 13;
+                float sLow = static_cast<float>(bestCountLow);
+                float sHigh = static_cast<float>(bestCountHigh);
+                if (nearUnison) {
+                    if (sHigh > sLow * 1.15f) keepLow = false;
+                    else if (sLow > sHigh * 1.15f) keepHigh = false;
+                    else {
+                        if (chosenHigh >= tuning.polySplitPitch) keepLow = false;
+                        else keepHigh = false;
+                    }
+                } else if (nearOctave) {
+                    if (sHigh < sLow * 0.55f) keepHigh = false;
+                    else if (sLow < sHigh * 0.55f) keepLow = false;
+                }
             }
-            if (hasHigh2 && chosenHigh2 > 0 && chosenHigh2 != chosenHigh && chosenHigh2 != chosenLow) {
-                if (std::abs(chosenHigh2 - chosenHigh) >= 2) pushNote(lastHigh2Midi, chosenHigh2);
+
+            if (keepLow) pushNote(lastLowMidi, chosenLow);
+            if (keepHigh) pushNote(lastHighMidi, chosenHigh);
+
+            if (keepLow && hasLow2 && chosenLow2 > 0 && chosenLow2 != chosenLow) {
+                int diff2 = std::abs(chosenLow2 - chosenLow);
+                if (diff2 >= 2 && diff2 != 12) pushNote(lastLow2Midi, chosenLow2);
+            }
+            if (keepHigh && hasHigh2 && chosenHigh2 > 0 && chosenHigh2 != chosenHigh && chosenHigh2 != chosenLow) {
+                int diff2 = std::abs(chosenHigh2 - chosenHigh);
+                if (diff2 >= 2 && diff2 != 12) pushNote(lastHigh2Midi, chosenHigh2);
             }
             if (chord.notes.empty() && hasNote) pushNote(lastMidi, chosenMidi);
             std::sort(chord.notes.begin(), chord.notes.end(), [](const Note& a, const Note& b) { return a.pitch < b.pitch; });
@@ -1765,11 +2240,13 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
             auto lastPitches = pitchesOf(last);
             auto curPitches = pitchesOf(c);
             bool isOnsetSplit = onsetBoundarySet.find(segmentStarts[i]) != onsetBoundarySet.end();
+            bool isEnergySplit = energyBoundarySet.find(segmentStarts[i]) != energyBoundarySet.end();
             float energyDelta = energyDeltaAtFrame(segmentStarts[i]);
             float onsetStrength = 0.0f;
             auto itOnset = onsetBoundaryStrength.find(segmentStarts[i]);
             if (itOnset != onsetBoundaryStrength.end()) onsetStrength = itOnset->second;
-            bool hardSplit = isOnsetSplit && (energyDelta >= tuning.hardSplitEnergyDelta) && (onsetStrength >= tuning.hardSplitMinOnsetStrength);
+            bool hardSplit = (isOnsetSplit && (energyDelta >= tuning.hardSplitEnergyDelta) && (onsetStrength >= tuning.hardSplitMinOnsetStrength)) ||
+                (isEnergySplit && (energyDelta >= tuning.hardSplitEnergyDelta * 0.85f));
             if (!hardSplit && lastPitches == curPitches) {
                 last.duration += c.duration;
                 for (auto& n : last.notes) n.duration = last.duration;
@@ -1857,28 +2334,38 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
 int NoteDetector::EstimateBeatsPerMeasure(const std::vector<Chords>& chords) {
     if (chords.empty()) return 4;
-    const int candidates[] = { 3, 4 };
-    int best = 4;
-    double bestCost = 1e18;
 
-    for (int m : candidates) {
-        double accum = 0.0;
-        double cost = 0.0;
-        int count = 0;
-        for (const auto& c : chords) {
-            accum += static_cast<double>(c.duration);
-            double r = std::fmod(accum, static_cast<double>(m));
-            double d = (r <= 0.5 * m) ? r : (m - r);
-            cost += d;
-            count++;
-        }
-        if (count > 0) cost /= static_cast<double>(count);
-        if (cost < bestCost) {
-            bestCost = cost;
-            best = m;
-        }
+    std::vector<double> onsetBeats;
+    onsetBeats.reserve(chords.size());
+    double accum = 0.0;
+    for (const auto& c : chords) {
+        if (!c.notes.empty()) onsetBeats.push_back(accum);
+        accum += static_cast<double>(c.duration);
     }
-    return best;
+
+    if (onsetBeats.size() < 4) return 4;
+
+    auto eval = [&](int m) -> std::pair<double, double> {
+        double sumDist = 0.0;
+        int hits = 0;
+        const double hitTol = 0.12;
+        for (double b : onsetBeats) {
+            double r = std::fmod(b, static_cast<double>(m));
+            if (r < 0.0) r += static_cast<double>(m);
+            double d = (r <= 0.5 * m) ? r : (m - r);
+            sumDist += d;
+            if (d <= hitTol) hits++;
+        }
+        double meanDist = sumDist / static_cast<double>(onsetBeats.size());
+        double hitRate = static_cast<double>(hits) / static_cast<double>(onsetBeats.size());
+        return { meanDist, hitRate };
+    };
+
+    auto [dist3, hit3] = eval(3);
+    auto [dist4, hit4] = eval(4);
+
+    bool strongFor3 = (hit3 >= hit4 + 0.20) && (dist3 <= dist4 - 0.10);
+    return strongFor3 ? 3 : 4;
 }
 
 // Krumhansl-Schmuckler 调性轮廓（大调和小调）

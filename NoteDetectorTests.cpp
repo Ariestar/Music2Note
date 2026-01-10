@@ -100,6 +100,17 @@ static std::vector<int16_t> MakeNoisySine(uint32_t sampleRate, double totalSec, 
     return pcm;
 }
 
+static std::vector<int16_t> AddSignalsClamped(const std::vector<int16_t>& a, const std::vector<int16_t>& b) {
+    const size_t n = (std::min)(a.size(), b.size());
+    std::vector<int16_t> out(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+        int32_t s = static_cast<int32_t>(a[i]) + static_cast<int32_t>(b[i]);
+        s = (std::max)(-32768, (std::min)(32767, s));
+        out[i] = static_cast<int16_t>(s);
+    }
+    return out;
+}
+
 static std::vector<int16_t> MakeTwoToneSimul(uint32_t sampleRate, double totalSec, double f1, double f2, double amp) {
     const size_t totalSamples = static_cast<size_t>(std::llround(totalSec * sampleRate));
     std::vector<int16_t> pcm(totalSamples, 0);
@@ -159,7 +170,7 @@ int main() {
 
     {
         auto pcm = MakeSineWithTwoAttacks(sampleRate, 440.0);
-        float f0 = NoteDetector::EstimateFundamentalFrequencyHz(pcm.data(), 4096, sampleRate);
+        float f0 = NoteDetector::GetFundamentalFrequencyHz(pcm.data(), 4096, sampleRate);
         int p0 = NoteDetector::FrequencyToMidi(f0);
         if (!(f0 > 430.0f && f0 < 450.0f && p0 == 69)) {
             std::cerr << "FAIL: fundamental frequency test failed. f0=" << f0 << " pitch=" << p0 << "\n";
@@ -182,6 +193,27 @@ int main() {
             for (const auto& c : chords) {
                 std::cerr << " " << GetPitchOrZero(c);
             }
+            std::cerr << "\n";
+            return 1;
+        }
+    }
+
+    {
+        auto pcm = MakeSineWithTwoAttacks(sampleRate, 440.0);
+        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, DetectionPreset::PolyphonicStable);
+        int nonZeroCount = 0;
+        int wrongPitchCount = 0;
+        for (const auto& c : chords) {
+            if (c.notes.empty()) continue;
+            nonZeroCount++;
+            for (const auto& n : c.notes) {
+                if (n.pitch != 69) wrongPitchCount++;
+            }
+        }
+        if (wrongPitchCount > 0 || nonZeroCount < 2) {
+            std::cerr << "FAIL: expected repeated A4 on two-attacks polyphonic mode. nonZero=" << nonZeroCount << " wrong=" << wrongPitchCount << "\n";
+            std::cerr << "Detected:";
+            for (const auto& c : chords) std::cerr << " " << GetPitchOrZero(c);
             std::cerr << "\n";
             return 1;
         }
@@ -222,7 +254,9 @@ int main() {
 
     {
         auto pcm = MakeTwoNotes(sampleRate, 261.625565, 7040.0);
-        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120);
+        DetectionTuning tuning;
+        tuning.maxFreqHz = 8000.0f;
+        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, tuning);
 
         bool sawHighA8 = false;
         for (const auto& c : chords) {
@@ -256,6 +290,22 @@ int main() {
     }
 
     {
+        auto pcm = MakeWhiteNoise(sampleRate, 1.0, 0.18);
+        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, DetectionPreset::PolyphonicStable);
+        int noteCount = 0;
+        for (const auto& c : chords) {
+            if (!c.notes.empty()) noteCount++;
+        }
+        if (noteCount > 1) {
+            std::cerr << "FAIL: expected essentially no notes on pure noise (polyphonic), got " << noteCount << "\n";
+            std::cerr << "Detected pitches:";
+            for (const auto& c : chords) std::cerr << " " << GetPitchOrZero(c);
+            std::cerr << "\n";
+            return 1;
+        }
+    }
+
+    {
         auto pcm = MakeNoisySine(sampleRate, 1.0, 440.0, 0.55, 0.12);
         auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120);
 
@@ -276,10 +326,56 @@ int main() {
             return 1;
         }
 
+        if (nonZeroCount < 1) {
+            std::cerr << "FAIL: expected at least one detected A4 note on noisy sine.\n";
+            return 1;
+        }
+
         if (nonZeroCount > 6) {
             std::cerr << "FAIL: expected limited fragmentation on noisy sine, got " << nonZeroCount << " note events.\n";
             std::cerr << "Detected pitches:";
             for (const auto& c : chords) std::cerr << " " << GetPitchOrZero(c);
+            std::cerr << "\n";
+            return 1;
+        }
+    }
+
+    {
+        auto pcm = MakeNoisySine(sampleRate, 1.2, 440.0, 0.22, 0.05);
+        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, DetectionPreset::Sensitive);
+        int sawA4 = 0;
+        for (const auto& c : chords) {
+            if (GetPitchOrZero(c) == 69) sawA4++;
+        }
+        if (sawA4 < 1) {
+            std::cerr << "FAIL: expected to detect quiet A4 at least once in sensitive mode.\n";
+            std::cerr << "Detected pitches:";
+            for (const auto& c : chords) std::cerr << " " << GetPitchOrZero(c);
+            std::cerr << "\n";
+            return 1;
+        }
+    }
+
+    {
+        auto melody = MakeNoisySine(sampleRate, 1.2, 523.251, 0.18, 0.02);
+        auto bass = MakeNoisySine(sampleRate, 1.2, 110.0, 0.55, 0.01);
+        auto mix = AddSignalsClamped(melody, bass);
+        auto chords = NoteDetector::DetectChords(mix, sampleRate, 120, nullptr, DetectionPreset::PolyphonicStable);
+        bool sawMelody = false;
+        for (const auto& c : chords) {
+            if (ChordHasPitch(c, 72)) {
+                sawMelody = true;
+                break;
+            }
+        }
+        if (!sawMelody) {
+            std::cerr << "FAIL: expected to detect melody C5(72) in polyphonic mix.\n";
+            std::cerr << "Detected chords:";
+            for (const auto& c : chords) {
+                std::cerr << " [";
+                for (const auto& n : c.notes) std::cerr << n.pitch << " ";
+                std::cerr << "]";
+            }
             std::cerr << "\n";
             return 1;
         }
@@ -355,8 +451,29 @@ int main() {
             chords.push_back(c);
         }
         int m = NoteDetector::EstimateBeatsPerMeasure(chords);
-        if (m != 3 && m != 4) {
-            std::cerr << "FAIL: time signature estimator returned unexpected " << m << "\n";
+        if (m != 4) {
+            std::cerr << "FAIL: expected ambiguous constant onsets to default to 4/4, got " << m << "\n";
+            return 1;
+        }
+    }
+
+    {
+        std::vector<Chords> chords;
+        for (int i = 0; i < 12; ++i) {
+            Chords c;
+            c.duration = 1.0f;
+            if (i % 3 == 0) {
+                Note n;
+                n.pitch = 60;
+                n.duration = 1.0f;
+                n.accidental = 0;
+                c.notes.push_back(n);
+            }
+            chords.push_back(c);
+        }
+        int m = NoteDetector::EstimateBeatsPerMeasure(chords);
+        if (m != 3) {
+            std::cerr << "FAIL: expected clear 3/4 onset pattern to return 3, got " << m << "\n";
             return 1;
         }
     }

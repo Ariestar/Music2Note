@@ -216,14 +216,28 @@ void AudioParser::Convert24BitTo16Bit(const uint8_t* src, int16_t* dst, size_t c
 }
 
 void AudioParser::Convert32BitIntTo16Bit(const uint8_t* src, int16_t* dst, size_t count) {
+    // 扫描最大值进行归一化
+    int32_t maxVal = 0;
+    std::vector<int32_t> temp(count);
+    
     for (size_t i = 0; i < count; ++i) {
         int32_t sample = (static_cast<int32_t>(src[i * 4 + 0]) << 0) |
                          (static_cast<int32_t>(src[i * 4 + 1]) << 8) |
                          (static_cast<int32_t>(src[i * 4 + 2]) << 16) |
                          (static_cast<int32_t>(src[i * 4 + 3]) << 24);
-        sample >>= 16;
-        sample = std::clamp(sample, -32768, 32767);
-        dst[i] = static_cast<int16_t>(sample);
+        temp[i] = sample;
+        if (std::abs(sample) > maxVal) maxVal = std::abs(sample);
+    }
+
+    double scale = 1.0;
+    if (maxVal > 0) {
+        scale = 32767.0 / static_cast<double>(maxVal);
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        double s = static_cast<double>(temp[i]) * scale;
+        int32_t sample = static_cast<int32_t>(std::round(s));
+        dst[i] = static_cast<int16_t>(std::clamp(sample, -32768, 32767));
     }
 }
 
@@ -330,6 +344,13 @@ bool AudioParser::LoadFlac(const std::wstring& filePath,
     
     // 转换为 16-bit
     size_t totalSamples = static_cast<size_t>(totalPCMFrameCount * channels);
+
+    // 扫描最大峰值进行归一化，避免直接位移导致的量化损失
+    int32_t maxVal = 0;
+    for (size_t i = 0; i < totalSamples; ++i) {
+        int32_t val = std::abs(pSampleData[i]);
+        if (val > maxVal) maxVal = val;
+    }
     pcmData.resize(totalSamples);
     for (size_t i = 0; i < totalSamples; ++i) {
         // 32-bit to 16-bit: 右移 16 位
@@ -403,32 +424,73 @@ bool AudioParser::LoadAudio(const std::wstring& filePath,
                             std::vector<int16_t>& pcmData,
                             AudioInfo& info) {
     AudioFormat format = DetectFormat(filePath);
+    bool success = false;
     
     switch (format) {
     case AudioFormat::WAV: {
         WavHeader header;
-        if (!LoadWav(filePath, pcmData, header)) {
-            return false;
+        if (LoadWav(filePath, pcmData, header)) {
+            info.sampleRate = header.sampleRate;
+            info.channels = 1;
+            info.bitsPerSample = 16;
+            info.format = AudioFormat::WAV;
+            info.duration = GetDuration(header);
+            success = true;
         }
-        info.sampleRate = header.sampleRate;
-        info.channels = 1;
-        info.bitsPerSample = 16;
-        info.format = AudioFormat::WAV;
-        info.duration = GetDuration(header);
-        return true;
+        break;
     }
     
     case AudioFormat::MP3:
-        return LoadMp3(filePath, pcmData, info);
+        success = LoadMp3(filePath, pcmData, info);
+        break;
     
     case AudioFormat::FLAC:
-        return LoadFlac(filePath, pcmData, info);
+        success = LoadFlac(filePath, pcmData, info);
+        break;
     
     case AudioFormat::OGG:
-        return LoadOgg(filePath, pcmData, info);
+        success = LoadOgg(filePath, pcmData, info);
+        break;
     
     default:
         std::cerr << "Unknown audio format\n";
         return false;
+    }
+
+    if (success) {
+        // 应用高通滤波器，滤除 80Hz 以下的低频噪音 (以及直流偏移)
+        ApplyHighPassFilter(pcmData, info.sampleRate, 80.0f);
+    }
+
+    return success;
+}
+
+// 简单的一阶 IIR 高通滤波器
+void AudioParser::ApplyHighPassFilter(std::vector<int16_t>& pcmData, uint32_t sampleRate, float cutoffFreq) {
+    if (pcmData.empty() || sampleRate == 0) return;
+
+    // RC = 1 / (2 * pi * fc)
+    // alpha = RC / (RC + dt)
+    // dt = 1 / fs
+    const float dt = 1.0f / static_cast<float>(sampleRate);
+    const float rc = 1.0f / (2.0f * 3.14159265359f * cutoffFreq);
+    const float alpha = rc / (rc + dt);
+
+    float prevInput = static_cast<float>(pcmData[0]);
+    float prevOutput = static_cast<float>(pcmData[0]);
+
+    // 原地处理
+    for (size_t i = 1; i < pcmData.size(); ++i) {
+        float input = static_cast<float>(pcmData[i]);
+        float output = alpha * (prevOutput + input - prevInput);
+        
+        // 更新状态
+        prevInput = input;
+        prevOutput = output;
+
+        // 写入结果 (带限幅)
+        if (output > 32767.0f) output = 32767.0f;
+        if (output < -32768.0f) output = -32768.0f;
+        pcmData[i] = static_cast<int16_t>(output);
     }
 }

@@ -78,6 +78,9 @@ public:
     
     // 工具函数
     static std::string WideToUTF8(const std::wstring& wstr);
+    
+    // 应用高通滤波器（消除低频噪声）
+    static void ApplyHighPassFilter(std::vector<int16_t>& pcmData, uint32_t sampleRate, float cutoffFreq = 50.0f);
 
 private:
     static uint32_t FourCC(const char* str);

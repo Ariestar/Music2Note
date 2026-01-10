@@ -31,6 +31,13 @@ struct DetectionTuning {
     float hardSplitEnergyDelta = 0.12f;
     float noteMinRmsFactor = 1.10f;
     float noteLongSec = 0.12f;
+    float minNoteDurationSec = 0.08f;
+    int pitchHangoverFrames = 5;
+    int pitchOnsetConfirmFrames = 3;
+    int pitchChangeConfirmFrames = 2;
+    int pitchOffConfirmFrames = 3;
+    float maxFreqHz = 5000.0f;
+    float pitchMinConfidence = 0.60f;
     bool polyphonic = false;
     int polyMaxNotes = 4;
     int polySplitPitch = 60;
@@ -39,12 +46,22 @@ struct DetectionTuning {
     float polyPeakNoiseMul = 7.0f;
     float polyPeakSnrMin = 10.0f;
     float polyPeakNeighborRatio = 1.25f;
+    float polyHarmonicRatioMin = 1.00f;
+    float polyFundamentalMinH2Ratio = 0.12f;
+    float polyPeakRelMaxMin = 0.08f;
     float polySecondMinScoreRatio = 0.55f;
     float polySecondMinVoicedRatio = 0.30f;
     float polySecondMinCountRatio = 0.60f;
     bool polyEnableSecondVoice = false;
     bool polySecondConsonantOnly = true;
     int polySecondMaxInterval = 24;
+    bool viterbiEnabled = false;
+    int viterbiMaxCandidatesPerFrame = 6;
+    float viterbiNotePrior = 0.20f;
+    float viterbiPitchChangePenalty = 0.08f;
+    float viterbiSilencePenalty = 0.10f;
+    bool debugDumpCsv = false;
+    std::string debugDumpCsvPath;
 };
 
 class NoteDetector {
@@ -67,7 +84,7 @@ public:
     // 获取频谱能量
     static std::vector<float> GetSpectralEnergy(const std::vector<int16_t>& pcmData, uint32_t sampleRate);
 
-    static float EstimateFundamentalFrequencyHz(const int16_t* data, size_t size, uint32_t sampleRate);
+    static float GetFundamentalFrequencyHz(const int16_t* data, size_t size, uint32_t sampleRate);
     static int FrequencyToMidi(float frequencyHz);
 
 private:
@@ -75,7 +92,7 @@ private:
     static void FFT(std::vector<Complex>& data);
 
     // 获取基频
-    static float GetFundamentalFrequency(const int16_t* data, size_t size, uint32_t sampleRate);
+    static float GetFundamentalFrequency(const int16_t* data, size_t size, uint32_t sampleRate, float* outConfidence);
 
     // 获取频谱峰值
     static std::vector<float> GetSpectralPeaks(const std::vector<Complex>& spectrum,
