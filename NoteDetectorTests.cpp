@@ -73,7 +73,8 @@ static std::vector<int16_t> MakeWhiteNoise(uint32_t sampleRate, double totalSec,
     uint32_t rng = 0x12345678u;
     for (size_t i = 0; i < totalSamples; ++i) {
         uint32_t r = NextRand(rng);
-        double x = (static_cast<int32_t>(r >> 1) / static_cast<double>(0x3FFFFFFF));
+        // Generate zero-centered noise in [-1.0, 1.0]
+        double x = (static_cast<double>(static_cast<int32_t>(r)) / 2147483648.0);
         double s = amplitude * x;
         int32_t v = static_cast<int32_t>(std::llround(s * 32767.0));
         v = (std::max)(-32768, (std::min)(32767, v));
@@ -91,7 +92,8 @@ static std::vector<int16_t> MakeNoisySine(uint32_t sampleRate, double totalSec, 
     for (size_t i = 0; i < totalSamples; ++i) {
         double t = static_cast<double>(i) / static_cast<double>(sampleRate);
         uint32_t r = NextRand(rng);
-        double x = (static_cast<int32_t>(r >> 1) / static_cast<double>(0x3FFFFFFF));
+        // Generate zero-centered noise in [-1.0, 1.0]
+        double x = (static_cast<double>(static_cast<int32_t>(r)) / 2147483648.0);
         double s = sineAmp * std::sin(twoPiF * t) + noiseAmp * x;
         int32_t v = static_cast<int32_t>(std::llround(s * 32767.0));
         v = (std::max)(-32768, (std::min)(32767, v));
@@ -176,7 +178,7 @@ int main() {
             std::cerr << "FAIL: fundamental frequency test failed. f0=" << f0 << " pitch=" << p0 << "\n";
             return 1;
         }
-        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, DetectionPreset::Sensitive);
+        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, DetectionPreset::Stable);
 
         int nonZeroCount = 0;
         int wrongPitchCount = 0;
@@ -342,7 +344,7 @@ int main() {
 
     {
         auto pcm = MakeNoisySine(sampleRate, 1.2, 440.0, 0.22, 0.05);
-        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, DetectionPreset::Sensitive);
+        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, DetectionPreset::Stable);
         int sawA4 = 0;
         for (const auto& c : chords) {
             if (GetPitchOrZero(c) == 69) sawA4++;
@@ -475,6 +477,50 @@ int main() {
         if (m != 3) {
             std::cerr << "FAIL: expected clear 3/4 onset pattern to return 3, got " << m << "\n";
             return 1;
+        }
+    }
+
+    {
+        // Rhythm Accuracy Test: 4 Quarter notes + 6 Triplets at 120 BPM
+        // 120 BPM -> 0.5s per beat.
+        // Quarter note = 0.5s. Triplet = 1/6s (~0.166s).
+        auto q1 = MakeNoisySine(sampleRate, 0.5, 440.0, 0.8, 0.01);
+        auto q2 = MakeNoisySine(sampleRate, 0.5, 440.0, 0.8, 0.01);
+        auto q3 = MakeNoisySine(sampleRate, 0.5, 440.0, 0.8, 0.01);
+        auto q4 = MakeNoisySine(sampleRate, 0.5, 440.0, 0.8, 0.01);
+        
+        auto t1 = MakeNoisySine(sampleRate, 0.1666, 523.25, 0.8, 0.01);
+        auto t2 = MakeNoisySine(sampleRate, 0.1666, 523.25, 0.8, 0.01);
+        auto t3 = MakeNoisySine(sampleRate, 0.1666, 523.25, 0.8, 0.01);
+        auto t4 = MakeNoisySine(sampleRate, 0.1666, 523.25, 0.8, 0.01);
+        auto t5 = MakeNoisySine(sampleRate, 0.1666, 523.25, 0.8, 0.01);
+        auto t6 = MakeNoisySine(sampleRate, 0.1666, 523.25, 0.8, 0.01);
+
+        std::vector<int16_t> pcm;
+        auto add = [&](const std::vector<int16_t>& v) { pcm.insert(pcm.end(), v.begin(), v.end()); };
+        add(q1); add(q2); add(q3); add(q4);
+        add(t1); add(t2); add(t3); add(t4); add(t5); add(t6);
+
+        // Use DetectBeats to get a BeatInfo
+        BeatInfo bi = NoteDetector::DetectBeats(pcm, sampleRate);
+        auto chords = NoteDetector::DetectChords(pcm, sampleRate, 120, nullptr, DetectionPreset::PolyphonicStable, &bi);
+
+        int quarterCount = 0;
+        int tripletCount = 0;
+        for (const auto& c : chords) {
+            if (c.notes.empty()) continue;
+            // Quarter note should be approx 1.0 beat
+            if (std::abs(c.duration - 1.0f) < 0.15f) quarterCount++;
+            // Triplet should be approx 0.333 beat
+            else if (std::abs(c.duration - 0.333333f) < 0.10f) tripletCount++;
+        }
+
+        if (quarterCount < 3 || tripletCount < 4) {
+             std::cerr << "FAIL: Rhythm accuracy test failed. Quarters=" << quarterCount << " Triplets=" << tripletCount << "\n";
+             std::cerr << "Durations:";
+             for (const auto& c : chords) if (!c.notes.empty()) std::cerr << " " << c.duration;
+             std::cerr << "\n";
+             return 1;
         }
     }
 

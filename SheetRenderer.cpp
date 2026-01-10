@@ -25,29 +25,34 @@ void SheetRenderer::ShutdownGdiPlus() {
     }
 }
 
-// 归一化音高到合理显示范围
+// 归一化音高到合理显示范围（整体移动八度使音符更靠近谱表中心）
 std::vector<Chords> SheetRenderer::NormalizePitchRange(const std::vector<Chords>& chords) {
     if (chords.empty()) return chords;
 
-    int minPitch = 127, maxPitch = 0;
+    long long totalPitch = 0;
+    int count = 0;
     for (const auto& chord : chords) {
         for (const auto& note : chord.notes) {
-            minPitch = std::min(minPitch, note.pitch);
-            maxPitch = std::max(maxPitch, note.pitch);
+            totalPitch += note.pitch;
+            count++;
         }
     }
-    if (minPitch > maxPitch) return chords;
+    if (count == 0) return chords;
 
-    const int TARGET_CENTER = 71;
-    int currentCenter = (minPitch + maxPitch) / 2;
-    int octaveShift = ((TARGET_CENTER - currentCenter + 6) / 12) * 12;
+    // 计算整体平均音高的偏移量
+    const int TARGET_CENTER = 60; // 中央C (MIDI 60)
+    int avgPitch = static_cast<int>(totalPitch / count);
+    
+    // 只进行完整的八度偏移
+    int octaveShift = ((TARGET_CENTER - avgPitch + 6) / 12) * 12;
+
+    // 如果偏移量绝对值超过半个八度才进行调整
+    if (std::abs(octaveShift) < 12) return chords;
 
     std::vector<Chords> normalized = chords;
     for (auto& chord : normalized) {
         for (auto& note : chord.notes) {
             note.pitch += octaveShift;
-            if (note.pitch < 48) note.pitch = 48 + (note.pitch % 12);
-            else if (note.pitch > 96) note.pitch = 84 + (note.pitch % 12);
         }
     }
     return normalized;
@@ -103,13 +108,31 @@ std::pair<int, int> SheetRenderer::GetPitchRange(const std::vector<Chords>& chor
     return {minPitch, maxPitch};
 }
 
-// 根据音高范围计算行高（大谱表模式：固定高度）
+// 根据音高范围计算行高（大谱表模式：考虑加线需求）
 int SheetRenderer::CalculateLineHeight(int minPitch, int maxPitch, const StaffConfig& config) {
-    (void)minPitch; (void)maxPitch;  // 大谱表模式不再基于音高动态调整
-    
-    // 大谱表高度 = 高音谱表(64) + 间距(48) + 低音谱表(64) + 上下边距
+    // 基础高度：高音谱表(4格) + 间距(48) + 低音谱表(4格)
     const int GRAND_STAFF_HEIGHT = STAFF_HEIGHT + config.grandStaffGap + STAFF_HEIGHT;
-    return GRAND_STAFF_HEIGHT + LINE_MARGIN_TOP + LINE_MARGIN_BOTTOM + 40;  // 额外空间给加线
+    
+    // 计算加线所需的额外高度
+    // 高音谱表上方加线 (F5=77 以上)
+    int topLedger = 0;
+    if (maxPitch > 77) {
+        int posDiff = PitchToStaffPosition(maxPitch) - PitchToStaffPosition(77);
+        topLedger = (posDiff / 2 + 1) * (config.lineSpacing / 2);
+    }
+    
+    // 低音谱表下方加线 (G2=43 以下)
+    int bottomLedger = 0;
+    if (minPitch < 43 && minPitch > 0) {
+        int posDiff = PitchToStaffPosition(43) - PitchToStaffPosition(minPitch);
+        bottomLedger = (posDiff / 2 + 1) * (config.lineSpacing / 2);
+    }
+
+    // 限制最大加线高度，避免单行过高
+    topLedger = std::min(topLedger, 60);
+    bottomLedger = std::min(bottomLedger, 60);
+    
+    return GRAND_STAFF_HEIGHT + LINE_MARGIN_TOP + LINE_MARGIN_BOTTOM + topLedger + bottomLedger + 20;
 }
 
 // 计算每页能显示多少行
@@ -302,10 +325,18 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
 
     // 绘制第一行谱表（大谱表）
     DrawGrandStaffAt(graphics, currentStaffTop, config);
-    int keyWidth = DrawGrandStaffKeySignatureAt(graphics, config.leftMargin + 55, currentStaffTop, keyFifths, config);
+    int startX = config.leftMargin + 65;
+    int keyWidth = DrawGrandStaffKeySignatureAt(graphics, startX, currentStaffTop, keyFifths, config);
+    startX += keyWidth;
+    
     if (currentPage == 0) {
-        DrawGrandStaffTimeSignatureAt(graphics, config.leftMargin + 55 + keyWidth, currentStaffTop, timeSigNumerator, timeSigDenominator, config);
+        DrawGrandStaffTimeSignatureAt(graphics, startX, currentStaffTop, timeSigNumerator, timeSigDenominator, config);
+        startX += 40; 
+    } else {
+        startX += 10;
     }
+
+    currentX = startX;
 
     for (size_t i = chordStart; i <= chordEnd && i < chords.size(); ++i) {
         const auto& chord = chords[i];
@@ -339,13 +370,15 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
             int lineHeight = (currentLineIdx < lineHeights.size()) ? lineHeights[currentLineIdx] : 180;
             lineHeight += extraPerGap;
             
-            currentX = config.leftMargin + 100;
             currentStaffTop += lineHeight;
             currentLineIdx++;
 
             if (currentLineIdx < endLineIdx) {
                 DrawGrandStaffAt(graphics, currentStaffTop, config);
-                DrawGrandStaffKeySignatureAt(graphics, config.leftMargin + 55, currentStaffTop, keyFifths, config);
+                int kWidth = DrawGrandStaffKeySignatureAt(graphics, config.leftMargin + 65, currentStaffTop, keyFifths, config);
+                currentX = config.leftMargin + 65 + kWidth + 10;
+            } else {
+                currentX = config.leftMargin + 100;
             }
             currentMeasure = 0;
         }
@@ -426,8 +459,12 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
                     else bNotes.push_back(note);
                 }
                 
-                if (!tNotes.empty()) allTrebleNotes.insert(allTrebleNotes.end(), tNotes.begin(), tNotes.end());
-                if (!bNotes.empty()) allBassNotes.insert(allBassNotes.end(), bNotes.begin(), bNotes.end());
+                if (!tNotes.empty()) {
+                    allTrebleNotes.insert(allTrebleNotes.end(), tNotes.begin(), tNotes.end());
+                }
+                if (!bNotes.empty()) {
+                    allBassNotes.insert(allBassNotes.end(), bNotes.begin(), bNotes.end());
+                }
             }
             
             // 重新计算方向（分别使用高音/低音谱表中线 71/50）
@@ -446,16 +483,31 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
                     else bNotes.push_back(note);
                 }
                 
+                // --- 统一 8va/8vb 检测逻辑 ---
+                int tOffset = 0;
+                int bOffset = 0;
+                
+                if (!tNotes.empty()) {
+                    int maxP = 0;
+                    for(auto& n : tNotes) maxP = std::max(maxP, n.pitch);
+                    if (maxP >= OTTAVA_THRESHOLD_HIGH) tOffset = -12;
+                }
+                if (!bNotes.empty()) {
+                    int minP = 127;
+                    for(auto& n : bNotes) minP = std::min(minP, n.pitch);
+                    if (minP <= OTTAVA_THRESHOLD_LOW && minP > 0) bOffset = 12;
+                }
+
                 // --- 高音谱表符干 ---
                 if (!tNotes.empty()) {
                     int noteY;
                     if (trebleStemUp) { 
-                        int minPitch = tNotes[0].pitch;
-                        for(auto& n : tNotes) minPitch = std::min(minPitch, n.pitch);
+                        int minPitch = tNotes[0].pitch + tOffset;
+                        for(auto& n : tNotes) minPitch = std::min(minPitch, n.pitch + tOffset);
                         noteY = GetNoteYAt(trebleTop, minPitch, config);
                     } else { 
-                        int maxPitch = tNotes[0].pitch;
-                        for(auto& n : tNotes) maxPitch = std::max(maxPitch, n.pitch);
+                        int maxPitch = tNotes[0].pitch + tOffset;
+                        for(auto& n : tNotes) maxPitch = std::max(maxPitch, n.pitch + tOffset);
                         noteY = GetNoteYAt(trebleTop, maxPitch, config);
                     }
                     
@@ -468,12 +520,12 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
                 if (!bNotes.empty()) {
                     int noteY;
                     if (bassStemUp) { 
-                        int minPitch = bNotes[0].pitch;
-                        for(auto& n : bNotes) minPitch = std::min(minPitch, n.pitch);
+                        int minPitch = bNotes[0].pitch + bOffset;
+                        for(auto& n : bNotes) minPitch = std::min(minPitch, n.pitch + bOffset);
                         noteY = GetBassNoteYAt(bassTop, minPitch, config);
                     } else {
-                        int maxPitch = bNotes[0].pitch;
-                        for(auto& n : bNotes) maxPitch = std::max(maxPitch, n.pitch);
+                        int maxPitch = bNotes[0].pitch + bOffset;
+                        for(auto& n : bNotes) maxPitch = std::max(maxPitch, n.pitch + bOffset);
                         noteY = GetBassNoteYAt(bassTop, maxPitch, config);
                     }
                     
@@ -781,7 +833,7 @@ void SheetRenderer::DrawGrandStaffEndBarAt(Gdiplus::Graphics& g, int x, int treb
     g.DrawLine(&thickPen, x + 6, trebleTop, x + 6, bassBottom);
 }
 
-// 大谱表和弦绘制（按音高分配到上下谱表）
+// 大谱表和弦绘制（按音高分配到上下谱表 + 8va支持）
 void SheetRenderer::DrawGrandStaffChordAt(Gdiplus::Graphics& g, int x, int trebleTop,
     const std::vector<Note>& notes, float duration, int splitPitch, const StaffConfig& config,
     bool skipFlag) {
@@ -789,23 +841,32 @@ void SheetRenderer::DrawGrandStaffChordAt(Gdiplus::Graphics& g, int x, int trebl
     
     int bassTop = trebleTop + 4 * config.lineSpacing + config.grandStaffGap;
     
-    // 分离高音和低音（使用智能分界点）
+    // 分离高音和低音
     std::vector<Note> trebleNotes, bassNotes;
     for (const auto& note : notes) {
-        if (note.pitch >= splitPitch) {
-            trebleNotes.push_back(note);
-        } else {
-            bassNotes.push_back(note);
-        }
+        if (note.pitch >= splitPitch) trebleNotes.push_back(note);
+        else bassNotes.push_back(note);
     }
     
-    // 绘制高音谱表的音符
+    // 绘制高音谱表
     if (!trebleNotes.empty()) {
         bool isUpward = ShouldStemUp(trebleNotes, 71);
+        
+        // --- 8va 逻辑 ---
+        int offset = 0;
+        bool has8va = false;
+        int maxP = 0;
+        for(auto& n : trebleNotes) maxP = std::max(maxP, n.pitch);
+        if (maxP >= OTTAVA_THRESHOLD_HIGH) {
+            offset = -12;
+            has8va = true;
+        }
+
         for (const auto& note : trebleNotes) {
-            int y = GetNoteYAt(trebleTop, note.pitch, config);
+            int effectivePitch = note.pitch + offset;
+            int y = GetNoteYAt(trebleTop, effectivePitch, config);
             bool isFilled = (duration <= 1.0f);
-            DrawLedgerLinesAt(g, x, y, trebleTop, note.pitch, config);
+            DrawLedgerLinesAt(g, x, y, trebleTop, effectivePitch, config);
             DrawNoteHeadAt(g, x, y, isFilled, note.accidental, config);
             
             if ((isUpward && note.pitch == trebleNotes.back().pitch) ||
@@ -813,21 +874,42 @@ void SheetRenderer::DrawGrandStaffChordAt(Gdiplus::Graphics& g, int x, int trebl
                 DrawNoteStemAt(g, x, y, isUpward, duration, config, skipFlag);
             }
         }
+        
+        if (has8va) {
+            DrawOttavaAt(g, x - 5, x + 20, trebleTop, true, config);
+        }
     }
     
-    // 绘制低音谱表的音符
+    // 绘制低音谱表
     if (!bassNotes.empty()) {
         bool isUpward = ShouldStemUp(bassNotes, 50);
+
+        // --- 8vb 逻辑 ---
+        int offset = 0;
+        bool has8vb = false;
+        int minP = 127;
+        for(auto& n : bassNotes) minP = std::min(minP, n.pitch);
+        if (minP <= OTTAVA_THRESHOLD_LOW) {
+            offset = 12;
+            has8vb = true;
+        }
+
         for (const auto& note : bassNotes) {
-            int y = GetBassNoteYAt(bassTop, note.pitch, config);
+            int effectivePitch = note.pitch + offset;
+            int y = GetBassNoteYAt(bassTop, effectivePitch, config);
             bool isFilled = (duration <= 1.0f);
-            DrawLedgerLinesForBassAt(g, x, y, bassTop, note.pitch, config);
+            DrawLedgerLinesForBassAt(g, x, y, bassTop, effectivePitch, config);
             DrawNoteHeadAt(g, x, y, isFilled, note.accidental, config);
             
             if ((isUpward && note.pitch == bassNotes.back().pitch) ||
                 (!isUpward && note.pitch == bassNotes.front().pitch)) {
                 DrawNoteStemAt(g, x, y, isUpward, duration, config, skipFlag);
             }
+        }
+
+        if (has8vb) {
+            // 8vb 绘制在低音谱表下方
+            DrawOttavaAt(g, x - 5, x + 20, bassTop + 4 * config.lineSpacing, false, config);
         }
     }
 }
@@ -850,6 +932,25 @@ void SheetRenderer::DrawChordAt(Gdiplus::Graphics& g, int x, int staffTop,
             DrawNoteStemAt(g, x, y, isUpward, duration, config);
         }
     }
+}
+
+// 绘制 8va/8vb 标记
+void SheetRenderer::DrawOttavaAt(Gdiplus::Graphics& g, int x, int endX, int staffTop, bool isAbove, const StaffConfig& config) {
+    Gdiplus::FontFamily fontFamily(L"Times New Roman");
+    Gdiplus::Font font(&fontFamily, 14.0f, Gdiplus::FontStyleItalic, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush textBrush(Gdiplus::Color(255, 26, 26, 26));
+    Gdiplus::Pen dashPen(Gdiplus::Color(255, 60, 60, 60), 1.0f);
+    dashPen.SetDashStyle(Gdiplus::DashStyleDash);
+
+    int y = isAbove ? (staffTop - 25) : (staffTop + 25);
+    const wchar_t* text = isAbove ? L"8va" : L"8vb";
+
+    g.DrawString(text, (int)wcslen(text), &font, Gdiplus::PointF((float)x, (float)(y - 12)), &textBrush);
+    
+    // 绘制虚线
+    g.DrawLine(&dashPen, (float)(x + 25), (float)y, (float)endX, (float)y);
+    // 虚线末端垂直折线
+    g.DrawLine(&dashPen, (float)endX, (float)y, (float)endX, (float)(y + (isAbove ? 5 : -5)));
 }
 
 // MIDI pitch 转五线谱音级位置（考虑黑白键）

@@ -124,5 +124,5 @@ private:
     void UpdateZoomLabel();          // 更新缩放标签显示
 
     MidiPlayer m_player;             // MIDI 播放器
-    int selectedPreset = 3;          // 当前选择的预设 (0=Stable, 1=Sensitive, 2=PolyStable, 3=PolySensitive)
+    int selectedPreset = 1;          // 当前选择的预设 (0=单音-稳定, 1=复音-稳定)
 };

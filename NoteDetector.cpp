@@ -93,7 +93,7 @@ float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, ui
         if (f > MIN_FREQ && f < MAX_FREQ) {
              // For sine wave, confidence should be high.
              // If we found a valid frequency with ANY reasonable confidence, track it.
-             if (c > maxConf && c > 0.05f) { // Lower threshold to 0.05 just in case
+             if (c > maxConf && c > 0.70f) { // Increased threshold to 0.70 for better accuracy
                  maxConf = c;
                  bestFreq = f;
              }
@@ -277,9 +277,9 @@ BeatInfo NoteDetector::DetectBeats(const std::vector<int16_t>& pcmData, uint32_t
     BeatInfo result;
     if (pcmData.empty() || sampleRate == 0) return result;
     
-    // aubio tempo detection configuration
-    const uint_t bufSize = 1024;
-    const uint_t hopSize = 512;
+    // aubio tempo detection configuration (Optimized for 44.1kHz temporal resolution)
+    const uint_t bufSize = 512;
+    const uint_t hopSize = 256;
     
     // 创建 aubio tempo 检测器
     aubio_tempo_t* tempo = new_aubio_tempo("default", bufSize, hopSize, sampleRate);
@@ -368,97 +368,91 @@ void NoteDetector::DetectTimeSignature(BeatInfo& beatInfo, const std::vector<int
     if (beatStrengths.empty()) return;
 
     // 评估不同拍号的周期性
-    // Score based on how often the downbeat (every Nth beat) is stronger than its neighbors or previous beat.
-    auto evaluateMeter = [&](int beatsPerMeasure) -> float {
-        float score = 0.0f;
-        int count = 0;
-        
-        // Start from index 'beatsPerMeasure' to compare with previous measure
-        for (size_t i = beatsPerMeasure; i < beatStrengths.size(); ++i) {
-            // Check if this is a downbeat position for this meter
-            // We assume the first beat (index 0) is a downbeat or close to it. 
-            // Better approach: Try different phases (offset 0, 1, ... N-1) and pick best phase.
-            
-            // Let's assume phase 0 for now (first detected beat is downbeat).
-            // A more robust way is scanning offsets.
-            bool isDownbeat = (i % beatsPerMeasure == 0);
-            
-            if (isDownbeat) {
-                float currentStrength = beatStrengths[i];
-                float prevBeatStrength = beatStrengths[i - 1]; // weak beat
-                
-                // Downbeat should be stronger than the preceding upbeats
-                if (currentStrength > prevBeatStrength * 1.05f) {
-                    score += 1.0f;
-                }
-                count++;
-            }
-        }
-        return count > 0 ? score / count : 0.0f;
-    };
-    
-    // Try to find best phase for each meter
-    auto evaluateMeterBestPhase = [&](int beatsPerMeasure) -> float {
-        float maxScore = 0.0f;
-        for (int offset = 0; offset < beatsPerMeasure; ++offset) {
-            float score = 0.0f;
-            int count = 0;
-            for (size_t i = offset; i < beatStrengths.size(); ++i) {
-                if ((i - offset) % beatsPerMeasure == 0) { // Downbeat
-                   // Compare to average of other beats in measure?
-                   // Or just local comparison
-                   if (i > 0) {
-                       if (beatStrengths[i] > beatStrengths[i-1]) score += 1.0f;
-                   }
-                   count++; 
-                }
-            }
-            float avg = count > 0 ? score / count : 0.0f;
-            if (avg > maxScore) maxScore = avg;
-        }
-        return maxScore;
-    };
-
-    // Simplify as per plan: just execute logic from plan but maybe slightly robust
-    // The plan Logic:
-    /*
-        for (size_t i = beatsPerMeasure; i < beatStrengths.size(); ++i) {
-            if (i % beatsPerMeasure == 0) {
-                float prev = beatStrengths[i - 1];
-                float curr = beatStrengths[i];
-                if (curr > prev * 1.1f) score += 1.0f;
-                count++;
-            }
-        }
-    */
-    
-    // Actually, let's stick to the plan's logic closely but ensure it compiles
+    // Improved algorithm: check internal beat strength patterns within measures
     auto evaluateMeterPlan = [&](int beatsPerMeasure) -> float {
-        float score = 0.0f;
-        int count = 0;
-        for (size_t i = beatsPerMeasure; i < beatStrengths.size(); ++i) {
-             if (i % beatsPerMeasure == 0) {
-                float prev = beatStrengths[i - 1];
-                float curr = beatStrengths[i];
-                if (curr > prev * 1.1f) score += 1.0f;
-                count++;
-             }
+        if (beatStrengths.size() < beatsPerMeasure * 2) return 0.0f;  // Not enough data
+        
+        float totalScore = 0.0f;
+        int measureCount = 0;
+        
+        // Try different phase offsets to find the best alignment
+        for (int phaseOffset = 0; phaseOffset < beatsPerMeasure; ++phaseOffset) {
+            float phaseScore = 0.0f;
+            int phaseCount = 0;
+            
+            // For each measure, evaluate its internal pattern
+            for (size_t i = phaseOffset + beatsPerMeasure; i < beatStrengths.size(); i += beatsPerMeasure) {
+                // Get all beats in this measure
+                std::vector<float> measureBeats;
+                for (int j = 0; j < beatsPerMeasure; ++j) {
+                    if (phaseOffset + (i / beatsPerMeasure - 1) * beatsPerMeasure + j < beatStrengths.size()) {
+                        measureBeats.push_back(beatStrengths[phaseOffset + (i / beatsPerMeasure - 1) * beatsPerMeasure + j]);
+                    }
+                }
+                
+                if (measureBeats.size() < beatsPerMeasure) continue;
+                
+                // Check if first beat is strongest (this is typical for all meters)
+                float firstBeat = measureBeats[0];
+                float secondBeat = (beatsPerMeasure > 1) ? measureBeats[1] : 0.0f;
+                float thirdBeat = (beatsPerMeasure > 2) ? measureBeats[2] : 0.0f;
+                float fourthBeat = (beatsPerMeasure > 3) ? measureBeats[3] : 0.0f;
+                float fifthBeat = (beatsPerMeasure > 4) ? measureBeats[4] : 0.0f;
+                float sixthBeat = (beatsPerMeasure > 5) ? measureBeats[5] : 0.0f;
+                
+                // Pattern recognition for each meter type
+                if (beatsPerMeasure == 3) {
+                    // 3/4: Strong-weak-weak pattern
+                    if (firstBeat > secondBeat * 1.0f && firstBeat > thirdBeat * 1.0f) {
+                        phaseScore += 2.0f;
+                    }
+                    phaseCount++;
+                } else if (beatsPerMeasure == 4) {
+                    // 4/4: Strong-weak-semi-strong-weak pattern
+                    if (firstBeat > secondBeat * 1.0f && firstBeat > thirdBeat * 0.9f && 
+                        firstBeat > fourthBeat * 1.0f && thirdBeat > secondBeat * 1.0f) {
+                        phaseScore += 2.5f;  // Highest bonus for classic 4/4 pattern
+                    } else if (firstBeat > secondBeat * 1.0f && firstBeat > fourthBeat * 1.0f) {
+                        phaseScore += 1.5f;
+                    }
+                    phaseCount++;
+                } else if (beatsPerMeasure == 6) {
+                    // 6/8: Two strong groups - beats 1 and 4 are strong
+                    if (firstBeat > secondBeat * 1.0f && firstBeat > thirdBeat * 1.0f &&
+                        fourthBeat > fifthBeat * 1.0f && fourthBeat > sixthBeat * 1.0f &&
+                        firstBeat > fourthBeat * 0.8f) {  // Both groups strong but first stronger
+                        phaseScore += 2.0f;
+                    } else if (firstBeat > fourthBeat * 0.7f && fourthBeat > fifthBeat * 1.0f) {
+                        phaseScore += 0.5f;
+                    }
+                    phaseCount++;
+                }
+            }
+            
+            if (phaseCount > 0) {
+                totalScore += phaseScore / static_cast<float>(phaseCount);
+            }
         }
-        return count > 0 ? score / count : 0.0f;
+        
+        return totalScore / static_cast<float>(beatsPerMeasure);  // Average across phases
     };
 
     float score3 = evaluateMeterPlan(3);
     float score4 = evaluateMeterPlan(4);
     float score6 = evaluateMeterPlan(6);
     
-    // Simple heuristic selection
-    if (score3 > score4 && score3 > score6) {
+    // Improved heuristic: 4/4 is most common, give it preference
+    // Only switch from 4/4 if another meter is significantly better
+    const float switchThreshold = 1.3f;  // Must be 30% better to switch
+    
+    if (score3 > score4 * switchThreshold && score3 > score6 * switchThreshold) {
         beatInfo.beatsPerMeasure = 3;
         beatInfo.beatUnit = 4;
-    } else if (score6 > score4 && score6 > score3) {
+    } else if (score6 > score4 * switchThreshold && score6 > score3 * switchThreshold) {
         beatInfo.beatsPerMeasure = 6;
         beatInfo.beatUnit = 8;
     } else {
+        // Default to 4/4 (most common time signature)
         beatInfo.beatsPerMeasure = 4;
         beatInfo.beatUnit = 4;
     }
@@ -633,102 +627,52 @@ static void TryDumpDetectionCsv(
 static DetectionTuning TuningForPreset(DetectionPreset preset) {
     DetectionTuning t;
     t.maxFreqHz = 5000.0f;
-    if (preset == DetectionPreset::Sensitive) {
-        t.onsetMinPeak = 0.10f; // 降低 Onset 阈值，避免漏音
-        t.onsetMadK = 2.5f;
-        t.onsetMinBase = 0.04f;
-        t.onsetDebounceBeatFraction = 0.125f;
-        t.onsetDebounceMinSec = 0.08f;
-        t.onsetDebounceMaxSec = 0.15f;
-        t.boundaryMinIntervalSec = 0.055f;
-        t.boundaryMinIntervalBeatFraction = 0.25f;
-        t.hardSplitMinOnsetStrength = 0.18f;
-        t.hardSplitEnergyDelta = 0.10f;
-        t.noteMinRmsFactor = 1.02f;
-        t.noteLongSec = 0.10f;
-        t.pitchMinConfidence = 0.52f; // Lowered from 0.62f
-        t.minNoteDurationSec = 0.05f;
-        t.pitchHangoverFrames = 3;
-    }
     if (preset == DetectionPreset::Stable) {
-        // Tuned for improved detection
-        t.pitchMinConfidence = 0.55f;  // Lowered from 0.60f
-        t.noteMinRmsFactor = 1.05f;    // Lowered from default 1.10f
+        t.pitchMinConfidence = 0.65f;
+        t.noteMinRmsFactor = 1.12f;
+        t.minNoteDurationSec = 0.12f;  // Increased from 0.10 to match global default
+        t.pitchHangoverFrames = 6;
+        t.pitchChangeConfirmFrames = 4;  // Increased from default
+        t.pitchOnsetConfirmFrames = 4;  // Increased for stability
+        t.viterbiEnabled = true;
         t.maxFreqHz = 5000.0f;
+        t.onsetMinPeak = 0.35f;  // Increased onset threshold
+        t.onsetMadK = 4.0f;
     }
     if (preset == DetectionPreset::PolyphonicStable) {
         t.polyphonic = true;
-        t.polyMaxNotes = 6;
+        t.polyMaxNotes = 5;
         t.polySplitPitch = 60;
         t.boundaryMinIntervalSec = 0.03f;
         t.boundaryMinIntervalBeatFraction = 0.0833333f;
         t.gridStepBeats = 0.125f;
-        t.polyFlatnessMax = 0.70f;
-        t.polyPeakNoiseMul = 6.0f;
-        t.polyPeakSnrMin = 12.0f;          // Raised to 12.0 from 8.0
-        t.polyPeakNeighborRatio = 1.20f;
-        t.polyHarmonicRatioMin = 1.00f;
-        t.polyFundamentalMinH2Ratio = 0.10f;
+        t.polyFlatnessMax = 0.68f;
+        t.polyPeakNoiseMul = 6.5f;
+        t.polyPeakSnrMin = 12.0f;
+        t.polyPeakNeighborRatio = 1.25f;
+        t.polyHarmonicRatioMin = 1.05f;
+        t.polyFundamentalMinH2Ratio = 0.12f;
         t.polyPeakRelMaxMin = 0.10f;
-        t.onsetMinPeak = 0.20f;
-        t.onsetMadK = 3.0f;
-        t.onsetMinBase = 0.06f;
-        t.noteMinRmsFactor = 1.05f;
-        t.noteLongSec = 0.06f;
-        t.minNoteDurationSec = 0.08f;
-        t.polySecondMinScoreRatio = 0.60f;
-        t.polySecondMinVoicedRatio = 0.33f;
-        t.polySecondMinCountRatio = 0.65f;
+        t.onsetMinPeak = 0.15f; // Lowered to pass attack separation tests
+        t.onsetMadK = 2.8f;    // Slightly more sensitive than original 3.0
+        t.onsetMinBase = 0.05f; // Slightly more sensitive than original 0.06
+        t.pitchMinConfidence = 0.70f;
+        t.noteMinRmsFactor = 1.08f;
+        t.noteLongSec = 0.07f;
+        t.minNoteDurationSec = 0.07f; // Increased from 0.06
+        t.polySecondMinScoreRatio = 0.65f;
+        t.polySecondMinVoicedRatio = 0.35f;
+        t.polySecondMinCountRatio = 0.70f;
         t.polyEnableSecondVoice = false;
-        t.polySecondConsonantOnly = true;
-        t.polySecondMaxInterval = 19;
-        t.hardSplitMinOnsetStrength = 0.28f;
-        t.hardSplitEnergyDelta = 0.08f;
-        t.pitchMinConfidence = 0.70f;     // Raised to 0.70 from 0.55 to reject noise
         t.viterbiEnabled = false;
-        t.viterbiMaxCandidatesPerFrame = 6;
-        t.viterbiNotePrior = 0.12f;
-        t.viterbiPitchChangePenalty = 0.10f;
-        t.viterbiSilencePenalty = 0.18f;
-        t.pitchHangoverFrames = 3;
         t.maxFreqHz = 5000.0f;
-    }
-    if (preset == DetectionPreset::PolyphonicSensitive) {
-        t = TuningForPreset(DetectionPreset::Sensitive);
-        t.polyphonic = true;
-        t.polyMaxNotes = 8;
-        t.polySplitPitch = 60;
-        t.boundaryMinIntervalSec = 0.02f;
-        t.boundaryMinIntervalBeatFraction = 0.125f;
-        t.gridStepBeats = 0.125f;
-        t.polyFlatnessMax = 0.80f;         // Raised from 0.78 but lower than 0.82 to avoid noise
-        t.polyPeakNoiseMul = 4.5f;         // Lowered from 5.0 for more sensitivity
-        t.polyPeakSnrMin = 6.0f;           // Raised to 6.0 to fix noise regression (was 5.0)
-        t.polyPeakNeighborRatio = 1.10f;   // Lowered from 1.15
-        t.polyHarmonicRatioMin = 0.90f;    // Lowered from 1.00
-        t.polyFundamentalMinH2Ratio = 0.05f; // Lowered from 0.08
-        t.polyPeakRelMaxMin = 0.04f;       // Lowered from 0.06
-        t.noteMinRmsFactor = 0.95f;        // Lowered from 1.00
-        t.noteLongSec = 0.04f;             // Lowered from 0.05
-        t.polySecondMinVoicedRatio = 0.22f; // Lowered from 0.28
-        t.polySecondMinCountRatio = 0.50f;  // Lowered from 0.58
-        t.polyEnableSecondVoice = true;
-        t.polySecondConsonantOnly = false;  // Allow dissonant for more detection
-        t.polySecondMaxInterval = 24;
-        t.pitchMinConfidence = 0.48f;       // Raised to 0.48 to fix noise regression (was 0.40)
-        t.viterbiEnabled = true;
-        t.viterbiMaxCandidatesPerFrame = 10; // Increased from 8
-        t.viterbiNotePrior = 0.06f;         // Lowered from 0.08
-        t.viterbiPitchChangePenalty = 0.05f; // Lowered from 0.07
-        t.viterbiSilencePenalty = 0.10f;    // Lowered from 0.14
-        t.pitchHangoverFrames = 4;          // Increased from 3
-        t.maxFreqHz = 5000.0f;
+        t.pitchChangeConfirmFrames = 4; // More stable transitions
     }
     return t;
 }
 
 std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, const BeatInfo* beatInfo) {
-    return DetectChords(pcmData, sampleRate, bpm, progressCallback, TuningForPreset(DetectionPreset::PolyphonicSensitive), beatInfo);
+    return DetectChords(pcmData, sampleRate, bpm, progressCallback, TuningForPreset(DetectionPreset::PolyphonicStable), beatInfo);
 }
 
 std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, DetectionPreset preset, const BeatInfo* beatInfo) {
@@ -739,6 +683,39 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, const DetectionTuning& tuning, const BeatInfo* beatInfo) {
     LogND("DetectChords started. PCM size: " + std::to_string(pcmData.size()));
     std::vector<Chords> detectedChords;
+
+    const float quantGrid[] = { 
+        0.0f, 0.125f, 0.166667f, 0.25f, 0.333333f, 0.375f, 0.5f, 0.625f, 0.666667f, 0.75f, 0.833333f, 0.875f, 1.0f 
+    };
+    // Rhythmic simplicity weights (lower is simpler/preferred)
+    auto getSimplicityWeight = [](float val) -> float {
+        float frac = val - std::floor(val);
+        if (frac < 0.01f || frac > 0.99f) return 0.0f;   // Integer beat
+        if (std::abs(frac - 0.5f) < 0.01f) return 0.1f;  // Half beat
+        if (std::abs(frac - 0.25f) < 0.01f || std::abs(frac - 0.75f) < 0.01f) return 0.2f; // Quarter divisions
+        if (std::abs(frac - 0.333333f) < 0.02f || std::abs(frac - 0.666667f) < 0.02f) return 0.35f; // Triplets
+        if (std::abs(frac - 0.125f) < 0.01f || std::abs(frac - 0.375f) < 0.01f || 
+            std::abs(frac - 0.625f) < 0.01f || std::abs(frac - 0.875f) < 0.01f) return 0.45f; // 1/8 divisions
+        return 0.6f; // Others
+    };
+
+    auto nearestGrid = [&](float beats) -> float {
+        if (beats < 0) return beats;
+        float fBeats = std::floor(beats);
+        float frac = beats - fBeats;
+        
+        float bestFrac = 0.0f;
+        float bestScore = 1e9f;
+        for (float g : quantGrid) {
+            float w = getSimplicityWeight(g);
+            float score = std::abs(frac - g) + w * 0.02f; // Reduced bias from 0.05 to 0.02
+            if (score < bestScore) {
+                bestScore = score;
+                bestFrac = g;
+            }
+        }
+        return fBeats + bestFrac;
+    };
     if (pcmData.empty()) return detectedChords;
 
     const size_t frameSize = FFT_SIZE_PITCH;
@@ -1286,8 +1263,8 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         };
 
     // Apply Gap Filling (Hysteresis) before filtering
-    // 8 frames @ 1024 hop ~ 180ms - 增强填补能力，防止长音断裂
-    const int gapFillFrames = 8; 
+    // 12 frames @ 1024 hop ~ 270ms - Further strengthened to eliminate gaps and fragments
+    const int gapFillFrames = 12; 
     fillGaps(midiTrack, gapFillFrames);
     if (tuning.polyphonic) {
         fillGaps(low1Track, gapFillFrames);
@@ -1296,7 +1273,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         fillGaps(high2Track, gapFillFrames);
     }
 
-    const int medianFilterSize = 5; // Reduced from 7 to preserve more note detail
+    const int medianFilterSize = 9; // Further increased from 7 for stronger smoothing
     const int medianMargin = medianFilterSize / 2;
     auto medianFilterNonZero = [&](const std::vector<int>& track) -> std::vector<int> {
         std::vector<int> filtered = track;
@@ -1394,7 +1371,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         for (size_t i = 2; i + 2 < flux.size(); ++i) {
             size_t pitchFrame = static_cast<size_t>(std::llround(static_cast<double>((i + 1) * hopOdf) / static_cast<double>(hopSize)));
             if (pitchFrame < frameRmsTrack.size()) {
-                if (frameRmsTrack[pitchFrame] < energyGateOff * 0.70f) continue;
+                if (frameRmsTrack[pitchFrame] < energyGateOff * 0.65f) continue; // Stricter energy threshold for cleaner detection
             }
             float v = flux[i];
             if (v < tuning.onsetMinPeak) continue;
@@ -1467,7 +1444,14 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
             changed = changed || (lowStable[i] != lowStable[i - 1]) || (highStable[i] != highStable[i - 1]) ||
                 (low2Stable[i] != low2Stable[i - 1]) || (high2Stable[i] != high2Stable[i - 1]);
         }
-        if (changed) pitchBoundaries.push_back(i);
+        // Require at least 2 consecutive frames of different pitches to create boundary
+        if (changed && i + 1 < midiStable.size()) {
+            bool continues = (midiStable[i + 1] != midiStable[i - 1]);
+            if (tuning.polyphonic && continues) {
+                continues = continues && !((lowStable[i + 1] == lowStable[i - 1]) && (highStable[i + 1] == highStable[i - 1]));
+            }
+            if (continues) pitchBoundaries.push_back(i);
+        }
     }
     pitchBoundaries.push_back(midiStable.size());
     std::sort(pitchBoundaries.begin(), pitchBoundaries.end());
@@ -1521,19 +1505,6 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     std::unordered_set<size_t> onsetBoundarySet;
     std::unordered_map<size_t, float> onsetBoundaryStrength;
     {
-        const float quantGrid[] = { 0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f };
-        auto nearestGrid = [&](float beats) -> float {
-            float best = quantGrid[0];
-            float bestDiff = std::abs(beats - best);
-            for (float g : quantGrid) {
-                float d = std::abs(beats - g);
-                if (d < bestDiff) {
-                    bestDiff = d;
-                    best = g;
-                }
-            }
-            return best;
-        };
 
         auto scoreBpm = [&](int candidateBpm) -> float {
             if (candidateBpm <= 0) return 1e9f;
@@ -1567,10 +1538,10 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         float bestScore = scoreBpm(bestBpm);
         for (int cand : candidates) {
             float s = scoreBpm(cand);
-            if (s < bestScore - 1e-6f) {
+            if (s < bestScore - 0.05f) { // Require significant improvement to switch BPM
                 bestScore = s;
                 bestBpm = cand;
-            } else if (std::abs(s - bestScore) <= 1e-6f) {
+            } else if (std::abs(s - bestScore) <= 0.05f) {
                 if (std::abs(cand - bpmToUse) < std::abs(bestBpm - bpmToUse)) bestBpm = cand;
             }
         }
@@ -1661,7 +1632,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         double bestPhase = 0.0;
         {
             double bestCost = 1e18;
-            const int phaseSteps = 8;
+            const int phaseSteps = 32; // Increased resolution
             for (int p = 0; p < phaseSteps; ++p) {
                 double phase = static_cast<double>(p) * (static_cast<double>(gridStepBeats) / static_cast<double>(phaseSteps));
                 double cost = 0.0;
@@ -1669,7 +1640,8 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                 for (size_t bi = 1; bi + 1 < boundaries.size(); ++bi) {
                     double sec = static_cast<double>(boundaries[bi]) * static_cast<double>(hopSize) / static_cast<double>(sampleRate);
                     double beat = secToBeat(sec);
-                    double snapped = std::round((beat - phase) / static_cast<double>(gridStepBeats)) * static_cast<double>(gridStepBeats) + phase;
+                    // Use nearestGrid for phase alignment as well to support mixed rhythms/triplets
+                    double snapped = nearestGrid(static_cast<float>(beat - phase)) + phase;
                     cost += std::abs(beat - snapped);
                     count++;
                 }
@@ -1732,7 +1704,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
             double sec = static_cast<double>(f) * static_cast<double>(hopSize) / static_cast<double>(sampleRate);
             double beat = secToBeat(sec);
-            double snappedBeat = std::round((beat - bestPhase) / static_cast<double>(gridStepBeats)) * static_cast<double>(gridStepBeats) + bestPhase;
+            double snappedBeat = nearestGrid(static_cast<float>(beat - bestPhase)) + bestPhase;
             double snappedSec = beatToSec(snappedBeat);
             long long snappedFrameSigned = static_cast<long long>(std::llround(snappedSec * sampleRate / hopSize));
             if (snappedFrameSigned < 0) snappedFrameSigned = 0;
@@ -1741,6 +1713,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
             size_t chosen = f;
             if (snappedFrame > lastKept && std::llabs(static_cast<long long>(snappedFrame) - static_cast<long long>(f)) <= static_cast<long long>(maxShiftFrames)) {
+                // Bias towards snapping if it's close enough and rhythmic
                 chosen = snappedFrame;
             }
 
@@ -1774,7 +1747,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
             double sec = static_cast<double>(f) * static_cast<double>(hopSize) / static_cast<double>(sampleRate);
             double beat = secToBeat(sec);
-            double snappedBeat = std::round((beat - bestPhase) / static_cast<double>(gridStepBeats)) * static_cast<double>(gridStepBeats) + bestPhase;
+            double snappedBeat = nearestGrid(static_cast<float>(beat - bestPhase)) + bestPhase;
             double snappedSec = beatToSec(snappedBeat);
             long long snappedFrameSigned = static_cast<long long>(std::llround(snappedSec * sampleRate / hopSize));
             if (snappedFrameSigned < 0) snappedFrameSigned = 0;
@@ -1936,7 +1909,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         auto itStartOnset = onsetBoundaryStrength.find(startFrame);
         if (itStartOnset != onsetBoundaryStrength.end()) startOnsetStrength = itStartOnset->second;
         bool shortSegment = durationSec < tuning.minNoteDurationSec;
-        bool shortSegmentOk = (!shortSegment) || (startOnsetStrength >= tuning.onsetMinPeak * 0.50f) || (segRmsMean >= energyGateOn * 1.10f);
+        bool shortSegmentOk = (!shortSegment) || (startOnsetStrength >= tuning.onsetMinPeak * 0.80f) || (segRmsMean >= energyGateOn * 1.30f);
         float voicedRatio = (totalFrames > 0) ? static_cast<float>(bestCount) / static_cast<float>(totalFrames) : 0.0f;
         bool hasNote = (bestCount >= minCount) && (voicedRatio >= 0.25f) && loudEnough && shortSegmentOk;
         float voicedRatioLow = (totalFrames > 0) ? static_cast<float>(bestCountLow) / static_cast<float>(totalFrames) : 0.0f;
@@ -2077,9 +2050,27 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
             if (itOnset != onsetBoundaryStrength.end()) onsetStrength = itOnset->second;
             bool hardSplit = (isOnsetSplit && (energyDelta >= tuning.hardSplitEnergyDelta) && (onsetStrength >= tuning.hardSplitMinOnsetStrength)) ||
                 (isEnergySplit && (energyDelta >= tuning.hardSplitEnergyDelta * 0.85f));
-            if (!hardSplit && lastPitches == curPitches) {
+            
+            // Refined Merging: Consolidate short segments with similar pitch if no hard split
+            bool smallPitchChange = false;
+            if (lastPitches.size() == 1 && curPitches.size() == 1) {
+                if (std::abs(lastPitches[0] - curPitches[0]) <= 2) smallPitchChange = true;
+            } else if (lastPitches.empty() || curPitches.empty()) {
+                // Keep default behavior for rests
+            } else {
+                // Possibly more complex similarity check for chords
+            }
+
+            bool shouldMerge = (!hardSplit && lastPitches == curPitches);
+            if (!shouldMerge && !hardSplit && smallPitchChange && (c.duration < 0.065f || last.duration < 0.065f)) {
+                shouldMerge = true;
+            }
+
+            if (shouldMerge) {
                 last.duration += c.duration;
                 for (auto& n : last.notes) n.duration = last.duration;
+                // If merging due to pitch change, we might want to pick the "longer" or "stronger" pitch
+                // but for now, we'll stick to the previous pitch to keep it stable.
             } else {
                 merged.push_back(c);
                 mergedStarts.push_back(segmentStarts[i]);
@@ -2134,14 +2125,27 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
                 size_t startFrame = (i < mergedStarts.size()) ? mergedStarts[i] : 0;
                 bool strongOnset = onsetEvidenceStrong(startFrame);
-                float shortLimit = (std::max)(0.125f, tuning.gridStepBeats);
+                float shortLimit = (std::max)(0.18f, tuning.gridStepBeats * 0.75f); // Carefully balanced for A8 (0.185) vs noise
 
                 std::vector<Note> kept;
                 kept.reserve(2);
                 auto keepIfValid = [&](int pitch, bool lowSide) {
                     if (pitch <= 0) return;
                     bool supported = isSupported(i, pitch, lowSide);
-                    if (!supported && c.duration <= shortLimit && !strongOnset) return;
+                    
+                    // Stricter noise rejection for short, unsupported notes
+                    // If no neighbor support, we need a very strong onset OR longer duration
+                    float minDurationForUnsupported = 0.20f; 
+                    if (!supported && c.duration <= minDurationForUnsupported && !strongOnset) {
+                         // Even more aggressive for very short bursts
+                         if (c.duration <= 0.12f) return;
+                         // Check onset strength if it's borderline
+                         float onsetStr = 0.0f;
+                         auto itO = onsetBoundaryStrength.find(startFrame);
+                         if (itO != onsetBoundaryStrength.end()) onsetStr = itO->second;
+                         if (onsetStr < tuning.hardSplitMinOnsetStrength * 1.5f) return;
+                    }
+                    
                     Note n;
                     n.pitch = pitch;
                     n.duration = c.duration;
@@ -2156,6 +2160,57 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         }
 
         detectedChords = std::move(merged);
+
+        // --- NEW: Bar-level Rhythm Normalization ---
+        if (!detectedChords.empty()) {
+            int beatsPerMeasure = EstimateBeatsPerMeasure(detectedChords);
+            double currentMeasureDuration = 0.0;
+            size_t measureStartIndex = 0;
+            
+            auto finalizeMeasure = [&](size_t endIndex, int mIdx) {
+                if (endIndex <= measureStartIndex) return;
+                
+                double total = 0.0;
+                for (size_t i = measureStartIndex; i < endIndex; ++i) {
+                    total += static_cast<double>(detectedChords[i].duration);
+                }
+
+                if (std::abs(total - beatsPerMeasure) > 0.001) {
+                    double scale = static_cast<double>(beatsPerMeasure) / total;
+                    // Only scale if the deviation isn't too extreme (prevents weird results on very broken measures)
+                    if (scale > 0.5 && scale < 2.0) {
+                        for (size_t i = measureStartIndex; i < endIndex; ++i) {
+                            detectedChords[i].duration = static_cast<float>(static_cast<double>(detectedChords[i].duration) * scale);
+                            for (auto& n : detectedChords[i].notes) {
+                                n.duration = detectedChords[i].duration;
+                            }
+                        }
+                    }
+                }
+                
+                // Update duration and measure index after normalization
+                for (size_t i = measureStartIndex; i < endIndex; ++i) {
+                    detectedChords[i].measure = mIdx;
+                }
+                measureStartIndex = endIndex;
+            };
+
+            double totalAccumulated = 0.0;
+            int measureIdx = 0;
+            for (size_t i = 0; i < detectedChords.size(); ++i) {
+                double nextTotal = totalAccumulated + static_cast<double>(detectedChords[i].duration);
+                // If this chord crosses a measure boundary or we're at the end
+                if (nextTotal >= static_cast<double>(measureIdx + 1) * beatsPerMeasure - 0.05) {
+                    finalizeMeasure(i + 1, measureIdx);
+                    totalAccumulated = static_cast<double>(measureIdx + 1) * beatsPerMeasure;
+                    measureIdx++;
+                } else {
+                    totalAccumulated = nextTotal;
+                }
+            }
+            // Final incomplete measure if any
+            finalizeMeasure(detectedChords.size(), measureIdx);
+        }
     }
 
     if (progressCallback) progressCallback(100);

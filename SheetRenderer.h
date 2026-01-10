@@ -89,6 +89,8 @@ private:
         const StaffConfig& config);
     static void DrawLedgerLinesAt(Gdiplus::Graphics& g, int x, int y, int staffTop, int pitch, const StaffConfig& config);
 
+    static void DrawOttavaAt(Gdiplus::Graphics& g, int x, int endX, int staffTop, bool isAbove, const StaffConfig& config);
+
     // 智能行高计算
     static std::vector<std::pair<size_t, size_t>> CalculateLineRanges(
         const RECT& rect, const std::vector<Chords>& chords);
@@ -118,4 +120,6 @@ private:
     static const int HEAD_WIDTH = 14;  
     static const int HEAD_HEIGHT = 11;  
     static const int STEM_LENGTH = 45; 
+    static const int OTTAVA_THRESHOLD_HIGH = 84; // C6 以上使用 8va
+    static const int OTTAVA_THRESHOLD_LOW = 40;  // E2 以下使用 8vb
 };

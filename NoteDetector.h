@@ -26,26 +26,26 @@ struct KeySignature {
     std::wstring name;      // 调名，如 "C Major", "A Minor"
 };
 
-enum class DetectionPreset { Stable, Sensitive, PolyphonicStable, PolyphonicSensitive };
+enum class DetectionPreset { Stable, PolyphonicStable };
 
 struct DetectionTuning {
-    float onsetMinPeak = 0.25f;
-    float onsetMadK = 3.5f;
-    float onsetMinBase = 0.08f;
-    float onsetDebounceBeatFraction = 0.125f;
-    float onsetDebounceMinSec = 0.05f;
-    float onsetDebounceMaxSec = 0.12f;
-    float boundaryMinIntervalSec = 0.07f;
+    float onsetMinPeak = 0.35f;
+    float onsetMadK = 4.0f;
+    float onsetMinBase = 0.10f;
+    float onsetDebounceBeatFraction = 0.20f;
+    float onsetDebounceMinSec = 0.08f;
+    float onsetDebounceMaxSec = 0.16f;
+    float boundaryMinIntervalSec = 0.10f;
     float boundaryMinIntervalBeatFraction = 0.25f;
     float hardSplitMinOnsetStrength = 0.40f;
     float hardSplitEnergyDelta = 0.12f;
     float noteMinRmsFactor = 1.10f;
     float noteLongSec = 0.12f;
-    float minNoteDurationSec = 0.08f;
-    int pitchHangoverFrames = 5;
-    int pitchOnsetConfirmFrames = 3;
-    int pitchChangeConfirmFrames = 2;
-    int pitchOffConfirmFrames = 3;
+    float minNoteDurationSec = 0.12f;
+    int pitchHangoverFrames = 6;
+    int pitchOnsetConfirmFrames = 4;
+    int pitchChangeConfirmFrames = 4;
+    int pitchOffConfirmFrames = 4;
     float maxFreqHz = 5000.0f;
     float pitchMinConfidence = 0.60f;
     bool polyphonic = true;

@@ -65,8 +65,8 @@ MainWindow::MainWindow(HINSTANCE hInstance) : hInst(hInstance) {
     wc.hInstance = hInstance;                // 应用实例
     wc.lpszClassName = CLASS_NAME;           // 窗口类名
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1); // 背景色
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);     // 光标样式
-    wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);   // 应用图标
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);     // 光标样式
+    wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);   // 应用图标
 
     // 注册窗口类
     ATOM clsAtom = RegisterClassW(&wc);
@@ -222,11 +222,11 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
             CONTENT_PADDING + 420, yOffset + 4, 140, 200,
             hwnd, (HMENU)ID_PRESET_COMBO, hInst, NULL);
-        SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"稳定 (Stable)");
-        SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"灵敏 (Sensitive)");
+        SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"单音-稳定");
         SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"复音-稳定");
-        SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"复音-灵敏");
-        SendMessageW(hPresetCombo, CB_SETCURSEL, selectedPreset, 0);
+        // 限制 selectedPreset 到有效范围 [0, 1]
+        int validPreset = std::min(std::max(selectedPreset, 0), 1);
+        SendMessageW(hPresetCombo, CB_SETCURSEL, validPreset, 0);
         SendMessageW(hPresetCombo, WM_SETFONT, (WPARAM)hFont, TRUE);
 
         // 3. 翻页控件（右侧）
@@ -920,16 +920,19 @@ std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
     if (detectedBPM < 40) detectedBPM = NoteDetector::DetectBPM(pcmData, info.sampleRate); // Fallback
 
     // 4. 检测和弦 - 使用用户选择的预设
-    DetectionPreset preset = DetectionPreset::PolyphonicSensitive;
+    // Note: Only two presets remain after simplification (Stable, PolyphonicStable)
+    DetectionPreset preset = DetectionPreset::Stable;
     switch (selectedPreset) {
-        case 0: preset = DetectionPreset::Stable; break;
-        case 1: preset = DetectionPreset::Sensitive; break;
-        case 2: preset = DetectionPreset::PolyphonicStable; break;
-        case 3: preset = DetectionPreset::PolyphonicSensitive; break;
+        case 0: preset = DetectionPreset::Stable; break;          // 单音-稳定
+        case 1: preset = DetectionPreset::PolyphonicStable; break;  // 复音-稳定
+        default: preset = DetectionPreset::Stable; break;
     }
     auto detectedChords = NoteDetector::DetectChords(pcmData, info.sampleRate, detectedBPM, [this](int progress) {
         PostMessageW(hwnd, WM_PROGRESS, progress, 0);
     }, preset, &beatInfo);
+
+    // 5. 归一化音高范围（整体移动八度使音符更靠近中心）
+    detectedChords = SheetRenderer::NormalizePitchRange(detectedChords);
 
     detectedTimeSigNumerator = beatInfo.beatsPerMeasure;
     detectedTimeSigDenominator = beatInfo.beatUnit;
