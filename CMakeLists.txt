@@ -45,3 +45,26 @@ target_link_libraries(WindowsMusicToNote PRIVATE
   winmm      # Windows Multimedia API (MIDI)
 )
 
+add_executable(NoteDetectorTests
+  NoteDetectorTests.cpp
+  NoteDetector.cpp
+  AquilaFft.cpp
+)
+
+target_include_directories(NoteDetectorTests PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+
+target_compile_definitions(NoteDetectorTests PRIVATE
+  UNICODE
+  _UNICODE
+  NOMINMAX
+)
+
+if (MSVC)
+  target_compile_options(NoteDetectorTests PRIVATE /W4 /permissive- /EHsc /utf-8)
+endif()
+
+enable_testing()
+add_test(NAME NoteDetectorTests COMMAND NoteDetectorTests)
