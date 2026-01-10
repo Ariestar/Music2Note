@@ -18,8 +18,11 @@ enum ControlID {
     ID_BTN_MINIMIZE = 1007,      // 最小化按钮
     ID_BTN_MAXIMIZE = 1008,      // 最大化按钮
     ID_BTN_CLOSE = 1009,         // 关闭按钮
-    ID_ZOOM_SLIDER = 1010,       // 缩放滑块
-    ID_ZOOM_LABEL = 1011         // 缩放标签
+    ID_BTN_PREV_PAGE = 1010,     // 上一页按钮
+    ID_BTN_NEXT_PAGE = 1011,     // 下一页按钮
+    ID_PAGE_LABEL = 1012,        // 页码标签
+    ID_ZOOM_SLIDER = 1013,       // 缩放滑块
+    ID_ZOOM_LABEL = 1014         // 缩放标签
 };
 
 // 按钮状态
@@ -120,11 +123,11 @@ private:
     int detectedBPM = 0;
     std::wstring detectedKeyName;
 
-    // 滚动相关
-    int scrollY = 0;                 // 当前滚动位置
-    int contentHeight = 0;           // 内容总高度
-    void UpdateScrollBar();          // 更新滚动条
-    void OnScroll(int action, int pos);  // 处理滚动消息
+    // 翻页相关
+    int currentPage = 0;             // 当前页码（从0开始）
+    int totalPages = 1;              // 总页数
+    void UpdatePageControls();       // 更新翻页控件状态
+    void OnPageChange(int delta);    // 处理翻页（delta: -1上一页, +1下一页）
 
     // 缩放相关 (50% - 200%)
     float zoomScale = 1.0f;          // 当前缩放比例

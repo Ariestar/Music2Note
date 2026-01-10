@@ -9,12 +9,12 @@
 
 class SheetRenderer {
 public:
-    // 绘制乐谱（支持滚动偏移和缩放）
+    // 绘制乐谱（按页绘制，支持缩放）
     static void Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& chords,
-        const std::vector<NoteGroup>& noteGroups, int scrollY = 0, float scale = 1.0f);
+        const std::vector<NoteGroup>& noteGroups, int currentPage = 0, float scale = 1.0f);
 
-    // 计算内容总高度（用于滚动条）
-    static int CalculateContentHeight(const RECT& rect, const std::vector<Chords>& chords, float scale = 1.0f);
+    // 计算总页数
+    static int CalculateTotalPages(const RECT& rect, const std::vector<Chords>& chords, float scale = 1.0f);
 
     // 归一化音高到合理显示范围（避免超出五线谱太多）
     static std::vector<Chords> NormalizePitchRange(const std::vector<Chords>& chords);
@@ -31,7 +31,7 @@ private:
     struct StaffConfig {
         int lineSpacing = 16;         // 线间距
         int staffWidth = 800;         // 谱表宽度
-        int staffTop = 80;            // 谱表顶部Y坐标
+        int staffTop = 50;            // 谱表顶部Y坐标（页面上边距）
         int leftMargin = 100;         // 左边距
         int rightMargin = 40;         // 右边距
         int measureSpacing = 200;     // 小节间距

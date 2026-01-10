@@ -119,11 +119,11 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         // 归一化音高范围（避免超出五线谱太多）
         chords = SheetRenderer::NormalizePitchRange(chords);
         
-        // 计算内容总高度并更新滚动条
+        // 计算总页数并重置到第一页
         RECT sheetRect = { 0, 0, SHEET_WIDTH, SHEET_HEIGHT };
-        contentHeight = SheetRenderer::CalculateContentHeight(sheetRect, chords, zoomScale);
-        scrollY = 0;  // 重置滚动位置
-        UpdateScrollBar();
+        totalPages = SheetRenderer::CalculateTotalPages(sheetRect, chords, zoomScale);
+        currentPage = 0;
+        UpdatePageControls();
         
         // 刷新乐谱区域和状态栏
         InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
@@ -197,24 +197,44 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             CONTENT_PADDING + 155, yOffset, 140, 36,
             hwnd, (HMENU)ID_BTN_SAVE, hInst, NULL);
 
-        // 3. 缩放标签
+        // 3. 翻页控件（右侧）
+        // 上一页按钮
+        CreateWindowExW(0, L"BUTTON", L"◀",
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
+            CONTENT_PADDING + 320, yOffset + 4, 32, 28,
+            hwnd, (HMENU)ID_BTN_PREV_PAGE, hInst, NULL);
+        
+        // 页码标签
+        CreateWindowExW(0, L"STATIC", L"1 / 1",
+            WS_CHILD | WS_VISIBLE | SS_CENTER,
+            CONTENT_PADDING + 356, yOffset + 8, 60, 20,
+            hwnd, (HMENU)ID_PAGE_LABEL, hInst, NULL);
+        
+        // 下一页按钮
+        CreateWindowExW(0, L"BUTTON", L"▶",
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
+            CONTENT_PADDING + 420, yOffset + 4, 32, 28,
+            hwnd, (HMENU)ID_BTN_NEXT_PAGE, hInst, NULL);
+
+        // 4. 缩放控件
+        // 缩放标签
         CreateWindowExW(0, L"STATIC", L"🔍 100%",
             WS_CHILD | WS_VISIBLE | SS_CENTER,
-            CONTENT_PADDING + 320, yOffset + 6, 70, 24,
+            CONTENT_PADDING + 480, yOffset + 6, 70, 24,
             hwnd, (HMENU)ID_ZOOM_LABEL, hInst, NULL);
 
-        // 4. 缩放滑块 (50% - 200%)
+        // 缩放滑块 (50% - 200%)
         HWND hSlider = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
             WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS,
-            CONTENT_PADDING + 390, yOffset + 8, 150, 20,
+            CONTENT_PADDING + 550, yOffset + 8, 150, 20,
             hwnd, (HMENU)ID_ZOOM_SLIDER, hInst, NULL);
-        SendMessageW(hSlider, TBM_SETRANGE, TRUE, MAKELPARAM(50, 200));  // 50% - 200%
-        SendMessageW(hSlider, TBM_SETPOS, TRUE, 100);  // 默认 100%
-        SendMessageW(hSlider, TBM_SETPAGESIZE, 0, 10); // 翻页步进 10%
+        SendMessageW(hSlider, TBM_SETRANGE, TRUE, MAKELPARAM(50, 200));
+        SendMessageW(hSlider, TBM_SETPOS, TRUE, 100);
+        SendMessageW(hSlider, TBM_SETPAGESIZE, 0, 10);
 
-        // 5. 乐谱区域（带垂直滚动条）
+        // 5. 乐谱区域
         CreateWindowExW(0, L"STATIC", L"",
-            WS_CHILD | WS_VISIBLE | SS_OWNERDRAW | WS_VSCROLL,
+            WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
             CONTENT_PADDING, yOffset + 50, SHEET_WIDTH, SHEET_HEIGHT,
             hwnd, (HMENU)ID_SHEET_AREA, hInst, NULL);
 
@@ -256,6 +276,12 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         }
         else if (ctrlId == ID_BTN_CLOSE) {
             PostQuitMessage(0);
+        }
+        else if (ctrlId == ID_BTN_PREV_PAGE) {
+            OnPageChange(-1);
+        }
+        else if (ctrlId == ID_BTN_NEXT_PAGE) {
+            OnPageChange(1);
         }
         return 0;
     }
@@ -319,6 +345,53 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             return TRUE;
         }
         
+        // 绘制翻页按钮（小型按钮）
+        if (pDIS->CtlID == ID_BTN_PREV_PAGE || pDIS->CtlID == ID_BTN_NEXT_PAGE) {
+            wchar_t btnText[8] = L"";
+            GetWindowTextW(pDIS->hwndItem, btnText, 8);
+            
+            COLORREF bgColor = RGB(240, 240, 240);
+            COLORREF textColor = RGB(80, 80, 80);
+            COLORREF borderColor = RGB(210, 210, 210);
+            
+            bool isHover = (pDIS->hwndItem == hoveredButton);
+            bool isPressed = (pDIS->itemState & ODS_SELECTED);
+            bool isDisabled = (pDIS->itemState & ODS_DISABLED);
+            
+            if (isDisabled) {
+                textColor = RGB(180, 180, 180);
+                bgColor = RGB(245, 245, 245);
+            } else if (isPressed) {
+                bgColor = RGB(204, 204, 204);
+            } else if (isHover) {
+                bgColor = RGB(229, 229, 229);
+            }
+            
+            int radius = 4;
+            HRGN hRgn = CreateRoundRectRgn(pDIS->rcItem.left, pDIS->rcItem.top, 
+                pDIS->rcItem.right + 1, pDIS->rcItem.bottom + 1, radius * 2, radius * 2);
+            HBRUSH hBrush = CreateSolidBrush(bgColor);
+            FillRgn(pDIS->hDC, hRgn, hBrush);
+            DeleteObject(hBrush);
+            DeleteObject(hRgn);
+            
+            HPEN hPen = CreatePen(PS_SOLID, 1, borderColor);
+            HPEN oldPen = (HPEN)SelectObject(pDIS->hDC, hPen);
+            HBRUSH oldBrush = (HBRUSH)SelectObject(pDIS->hDC, GetStockObject(NULL_BRUSH));
+            RoundRect(pDIS->hDC, pDIS->rcItem.left, pDIS->rcItem.top, 
+                pDIS->rcItem.right, pDIS->rcItem.bottom, radius * 2, radius * 2);
+            SelectObject(pDIS->hDC, oldPen);
+            SelectObject(pDIS->hDC, oldBrush);
+            DeleteObject(hPen);
+            
+            SetBkMode(pDIS->hDC, TRANSPARENT);
+            SetTextColor(pDIS->hDC, textColor);
+            HFONT oldFont = (HFONT)SelectObject(pDIS->hDC, hFont);
+            DrawTextW(pDIS->hDC, btnText, -1, &pDIS->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(pDIS->hDC, oldFont);
+            return TRUE;
+        }
+        
         // 绘制圆角按钮
         if (pDIS->CtlID == ID_BTN_SELECT_AUDIO || pDIS->CtlID == ID_BTN_SAVE) {
             wchar_t btnText[64] = L"";
@@ -365,11 +438,15 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 hChild == GetDlgItem(hwnd, ID_BTN_SAVE) ||
                 hChild == GetDlgItem(hwnd, ID_BTN_MINIMIZE) ||
                 hChild == GetDlgItem(hwnd, ID_BTN_MAXIMIZE) ||
-                hChild == GetDlgItem(hwnd, ID_BTN_CLOSE)) {
+                hChild == GetDlgItem(hwnd, ID_BTN_CLOSE) ||
+                hChild == GetDlgItem(hwnd, ID_BTN_PREV_PAGE) ||
+                hChild == GetDlgItem(hwnd, ID_BTN_NEXT_PAGE)) {
                 hoveredButton = hChild;
-                // 功能按钮使用手型光标，标题栏按钮使用箭头
+                // 功能按钮使用手型光标
                 if (hChild == GetDlgItem(hwnd, ID_BTN_SELECT_AUDIO) ||
-                    hChild == GetDlgItem(hwnd, ID_BTN_SAVE)) {
+                    hChild == GetDlgItem(hwnd, ID_BTN_SAVE) ||
+                    hChild == GetDlgItem(hwnd, ID_BTN_PREV_PAGE) ||
+                    hChild == GetDlgItem(hwnd, ID_BTN_NEXT_PAGE)) {
                     SetCursor(LoadCursor(NULL, IDC_HAND));
                 }
             }
@@ -468,17 +545,6 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
-    // 垂直滚动条消息
-    case WM_VSCROLL: {
-        HWND sheetCtrl = GetDlgItem(hwnd, ID_SHEET_AREA);
-        if ((HWND)lParam == sheetCtrl || lParam == 0) {
-            int action = LOWORD(wParam);
-            int pos = HIWORD(wParam);
-            OnScroll(action, pos);
-        }
-        return 0;
-    }
-
     // 水平滑块消息（缩放）
     case WM_HSCROLL: {
         HWND slider = GetDlgItem(hwnd, ID_ZOOM_SLIDER);
@@ -489,13 +555,10 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return 0;
     }
 
-    // 鼠标滚轮消息
+    // 鼠标滚轮消息（翻页）
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-        int scrollAmount = delta > 0 ? -40 : 40;  // 向上滚动为负，向下为正
-        scrollY = std::max(0, std::min(scrollY + scrollAmount, contentHeight - SHEET_HEIGHT));
-        UpdateScrollBar();
-        InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
+        OnPageChange(delta > 0 ? -1 : 1);
         return 0;
     }
 
@@ -952,57 +1015,32 @@ void MainWindow::OnSaveSheet() {
     }
 }
 
-// 更新滚动条状态
-void MainWindow::UpdateScrollBar() {
-    HWND sheetCtrl = GetDlgItem(hwnd, ID_SHEET_AREA);
-    if (!sheetCtrl) return;
-
-    SCROLLINFO si = { sizeof(SCROLLINFO) };
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    si.nMin = 0;
-    si.nMax = contentHeight;
-    si.nPage = SHEET_HEIGHT;
-    si.nPos = scrollY;
-    SetScrollInfo(sheetCtrl, SB_VERT, &si, TRUE);
+// 更新翻页控件状态
+void MainWindow::UpdatePageControls() {
+    // 更新页码标签
+    wchar_t label[32];
+    swprintf_s(label, L"%d / %d", currentPage + 1, totalPages);
+    SetWindowTextW(GetDlgItem(hwnd, ID_PAGE_LABEL), label);
+    
+    // 更新按钮启用状态
+    EnableWindow(GetDlgItem(hwnd, ID_BTN_PREV_PAGE), currentPage > 0);
+    EnableWindow(GetDlgItem(hwnd, ID_BTN_NEXT_PAGE), currentPage < totalPages - 1);
+    
+    // 重绘翻页按钮
+    InvalidateRect(GetDlgItem(hwnd, ID_BTN_PREV_PAGE), NULL, FALSE);
+    InvalidateRect(GetDlgItem(hwnd, ID_BTN_NEXT_PAGE), NULL, FALSE);
 }
 
-// 处理滚动消息
-void MainWindow::OnScroll(int action, int pos) {
-    HWND sheetCtrl = GetDlgItem(hwnd, ID_SHEET_AREA);
+// 处理翻页
+void MainWindow::OnPageChange(int delta) {
+    if (!hasNotes || isProcessing) return;
     
-    SCROLLINFO si = { sizeof(SCROLLINFO) };
-    si.fMask = SIF_ALL;
-    GetScrollInfo(sheetCtrl, SB_VERT, &si);
-
-    int oldPos = scrollY;
-
-    switch (action) {
-    case SB_LINEUP:
-        scrollY -= 30;
-        break;
-    case SB_LINEDOWN:
-        scrollY += 30;
-        break;
-    case SB_PAGEUP:
-        scrollY -= SHEET_HEIGHT;
-        break;
-    case SB_PAGEDOWN:
-        scrollY += SHEET_HEIGHT;
-        break;
-    case SB_THUMBTRACK:
-    case SB_THUMBPOSITION:
-        // 使用 SCROLLINFO 获取真实位置（避免大值被截断）
-        scrollY = si.nTrackPos;
-        break;
-    }
-
-    // 限制滚动范围
-    scrollY = std::max(0, std::min(scrollY, std::max(0, contentHeight - SHEET_HEIGHT)));
-
-    if (scrollY != oldPos) {
-        UpdateScrollBar();
-        InvalidateRect(sheetCtrl, NULL, TRUE);
-    }
+    int newPage = currentPage + delta;
+    if (newPage < 0 || newPage >= totalPages) return;
+    
+    currentPage = newPage;
+    UpdatePageControls();
+    InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
 }
 
 // 处理缩放滑块变化
@@ -1010,13 +1048,15 @@ void MainWindow::OnZoomChanged(int pos) {
     zoomScale = pos / 100.0f;
     UpdateZoomLabel();
     
-    // 重新计算内容高度
+    // 重新计算页数
     RECT sheetRect = { 0, 0, SHEET_WIDTH, SHEET_HEIGHT };
-    contentHeight = SheetRenderer::CalculateContentHeight(sheetRect, chords, zoomScale);
+    totalPages = SheetRenderer::CalculateTotalPages(sheetRect, chords, zoomScale);
     
-    // 重置滚动位置，更新滚动条
-    scrollY = 0;
-    UpdateScrollBar();
+    // 确保当前页有效
+    if (currentPage >= totalPages) {
+        currentPage = totalPages - 1;
+    }
+    UpdatePageControls();
     
     // 刷新乐谱区域
     InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
@@ -1127,8 +1167,8 @@ void MainWindow::DrawSheetArea(HDC hdc, const RECT& rc) {
     RECT contentRect = { rc.left + 4, rc.top + 4, rc.right - 4, rc.bottom - 4 };
 
     if (hasNotes && !isProcessing) {
-        // 绘制乐谱（传递滚动偏移和缩放）
-        SheetRenderer::Draw(hdc, contentRect, chords, noteGroups, scrollY, zoomScale);
+        // 绘制乐谱（按页绘制，带缩放）
+        SheetRenderer::Draw(hdc, contentRect, chords, noteGroups, currentPage, zoomScale);
     }
     else if (!hasNotes && !isProcessing) {
         // 显示提示文字

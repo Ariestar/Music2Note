@@ -5,9 +5,10 @@
 
 ULONG_PTR SheetRenderer::gdiplusToken = 0;
 
-// 基础行高常量
-static const int BASE_LINE_HEIGHT = 100;  // 五线谱本身的高度 + 基础间距
-static const int MIN_LINE_SPACING = 30;   // 行间最小间距
+// 行高常量（Dorico 风格：紧凑但清晰）
+static const int STAFF_HEIGHT = 64;       // 五线谱本身高度 (4 * lineSpacing)
+static const int LINE_MARGIN_TOP = 12;    // 每行上方间距
+static const int LINE_MARGIN_BOTTOM = 12; // 每行下方间距
 
 void SheetRenderer::InitGdiPlus() {
     Gdiplus::GdiplusStartupInput gdiplusStartupInput;
@@ -97,48 +98,79 @@ std::pair<int, int> SheetRenderer::GetPitchRange(const std::vector<Chords>& chor
     return {minPitch, maxPitch};
 }
 
-// 根据音高范围计算行高
+// 根据音高范围计算行高（Dorico 风格：上下对称间距）
 int SheetRenderer::CalculateLineHeight(int minPitch, int maxPitch, const StaffConfig& config) {
-    // 使用音级位置计算（考虑黑白键）
     int e4Pos = PitchToStaffPosition(64);   // E4 底线
     int f5Pos = PitchToStaffPosition(77);   // F5 顶线
     int minPos = PitchToStaffPosition(minPitch);
     int maxPos = PitchToStaffPosition(maxPitch);
     
     // 计算超出五线谱的音级数
-    int extraLow = std::max(0, e4Pos - minPos);   // 低于底线的音级数
-    int extraHigh = std::max(0, maxPos - f5Pos);  // 高于顶线的音级数
+    int extraLow = std::max(0, e4Pos - minPos);
+    int extraHigh = std::max(0, maxPos - f5Pos);
     
-    // 每个音级占据 lineSpacing/2 像素
     int halfSpacing = config.lineSpacing / 2;
-    int extraLowHeight = extraLow * halfSpacing + 45;   // 加上符干长度
-    int extraHighHeight = extraHigh * halfSpacing + 45;
     
-    // 基础五线谱高度 + 上下额外空间 + 间距
-    return BASE_LINE_HEIGHT + extraLowHeight + extraHighHeight + MIN_LINE_SPACING;
+    // 加线区域 + 符干空间（紧凑）
+    int extraLowHeight = extraLow * halfSpacing + 28;
+    int extraHighHeight = extraHigh * halfSpacing + 28;
+    
+    // 五线谱高度 + 上下扩展 + 上下对称间距
+    return STAFF_HEIGHT + extraLowHeight + extraHighHeight + LINE_MARGIN_TOP + LINE_MARGIN_BOTTOM;
 }
 
-// 计算内容总高度（使用智能行高）
-int SheetRenderer::CalculateContentHeight(const RECT& rect, const std::vector<Chords>& chords, float scale) {
-    if (chords.empty()) return 200;
-
-    auto lineRanges = CalculateLineRanges(rect, chords);
-    StaffConfig config;
+// 计算每页能显示多少行
+static int CalculateLinesPerPage(int viewHeight, const std::vector<int>& lineHeights, int startLine) {
+    if (lineHeights.empty()) return 1;
     
-    int totalHeight = 80; // 顶部边距
+    const int PAGE_MARGIN = 50; // 页面上下边距（对称）
+    int usedHeight = PAGE_MARGIN;
+    int lines = 0;
+    
+    for (size_t i = startLine; i < lineHeights.size(); ++i) {
+        int nextHeight = usedHeight + lineHeights[i];
+        if (nextHeight > viewHeight - PAGE_MARGIN && lines > 0) break;
+        usedHeight = nextHeight;
+        lines++;
+    }
+    
+    return std::max(1, lines);
+}
+
+// 计算总页数（考虑缩放）
+int SheetRenderer::CalculateTotalPages(const RECT& rect, const std::vector<Chords>& chords, float scale) {
+    if (chords.empty()) return 1;
+
+    // 缩放后的逻辑尺寸
+    int width = (scale != 1.0f) ? (int)((rect.right - rect.left) / scale) : (rect.right - rect.left);
+    int height = (scale != 1.0f) ? (int)((rect.bottom - rect.top) / scale) : (rect.bottom - rect.top);
+    RECT scaledRect = { 0, 0, width, height };
+
+    auto lineRanges = CalculateLineRanges(scaledRect, chords);
+    if (lineRanges.empty()) return 1;
+    
+    StaffConfig config;
+    std::vector<int> lineHeights;
     for (const auto& range : lineRanges) {
         auto [minPitch, maxPitch] = GetPitchRange(chords, range.first, range.second);
-        totalHeight += CalculateLineHeight(minPitch, maxPitch, config);
+        lineHeights.push_back(CalculateLineHeight(minPitch, maxPitch, config));
     }
-    totalHeight += 80; // 底部边距
     
-    // 应用缩放
-    return (int)(totalHeight * scale);
+    int pages = 0;
+    size_t currentLine = 0;
+    
+    while (currentLine < lineRanges.size()) {
+        int linesThisPage = CalculateLinesPerPage(height, lineHeights, (int)currentLine);
+        currentLine += linesThisPage;
+        pages++;
+    }
+    
+    return std::max(1, pages);
 }
 
-// 主绘制函数（双缓冲，智能行高，支持缩放）
+// 主绘制函数（双缓冲，智能行高，按页绘制，支持缩放）
 void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& chords,
-    const std::vector<NoteGroup>& noteGroups, int scrollY, float scale) {
+    const std::vector<NoteGroup>& noteGroups, int currentPage, float scale) {
 
     const int originalWidth = rect.right - rect.left;
     const int originalHeight = rect.bottom - rect.top;
@@ -155,6 +187,14 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
     // 白色背景（固定）
     Gdiplus::SolidBrush whiteBrush(Gdiplus::Color(255, 255, 255, 255));
     graphics.FillRectangle(&whiteBrush, 0, 0, originalWidth, originalHeight);
+
+    if (chords.empty()) {
+        BitBlt(hdc, rect.left, rect.top, originalWidth, originalHeight, memDC, 0, 0, SRCCOPY);
+        SelectObject(memDC, oldBitmap);
+        DeleteObject(memBitmap);
+        DeleteDC(memDC);
+        return;
+    }
 
     // 计算缩放后的逻辑尺寸
     int width = (scale != 1.0f) ? (int)(originalWidth / scale) : originalWidth;
@@ -178,51 +218,83 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
         lineHeights.push_back(CalculateLineHeight(minPitch, maxPitch, config));
     }
 
-    int currentX = config.leftMargin + 100;
-    // scrollY 是屏幕像素坐标，需要转换到逻辑坐标系
-    int logicalScrollY = (scale != 1.0f) ? (int)(scrollY / scale) : scrollY;
-    int currentStaffTop = config.staffTop - logicalScrollY;
-    int currentMeasure = 0;
-    size_t currentLine = 0;
+    // 确定当前页要显示的行范围
+    size_t startLineIdx = 0;
+    for (int p = 0; p < currentPage && startLineIdx < lineRanges.size(); ++p) {
+        int linesThisPage = CalculateLinesPerPage(height, lineHeights, (int)startLineIdx);
+        startLineIdx += linesThisPage;
+    }
+    
+    int linesThisPage = CalculateLinesPerPage(height, lineHeights, (int)startLineIdx);
+    size_t endLineIdx = std::min(startLineIdx + linesThisPage, lineRanges.size());
+    
+    if (startLineIdx >= lineRanges.size()) {
+        BitBlt(hdc, rect.left, rect.top, originalWidth, originalHeight, memDC, 0, 0, SRCCOPY);
+        SelectObject(memDC, oldBitmap);
+        DeleteObject(memBitmap);
+        DeleteDC(memDC);
+        return;
+    }
 
-    // 第一行谱表
-    if (currentStaffTop + 4 * config.lineSpacing > 0 && currentStaffTop < height) {
-        DrawStaffAt(graphics, currentStaffTop, config);
-        DrawTrebleClefAt(graphics, currentStaffTop, config);
+    // 获取当前页的和弦索引范围
+    size_t chordStart = lineRanges[startLineIdx].first;
+    size_t chordEnd = lineRanges[endLineIdx - 1].second;
+
+    // Dorico 风格：计算当前页内容总高度，垂直均匀分布
+    int pageLineCount = (int)(endLineIdx - startLineIdx);
+    int totalContentHeight = 0;
+    for (size_t i = startLineIdx; i < endLineIdx; ++i) {
+        totalContentHeight += lineHeights[i];
+    }
+    
+    // 计算额外间距（均匀分配到各行之间）
+    const int PAGE_MARGIN = 50;
+    int availableHeight = height - 2 * PAGE_MARGIN;
+    int extraSpace = std::max(0, availableHeight - totalContentHeight);
+    int extraPerGap = (pageLineCount > 1) ? extraSpace / (pageLineCount - 1) : 0;
+    
+    // 如果只有一行，垂直居中
+    int startY = PAGE_MARGIN;
+    if (pageLineCount == 1) {
+        startY = (height - totalContentHeight) / 2;
+    }
+
+    int currentX = config.leftMargin + 100;
+    int currentStaffTop = startY;
+    int currentMeasure = (chordStart > 0) ? chords[chordStart].measure : 0;
+    size_t currentLineIdx = startLineIdx;
+
+    // 绘制第一行谱表
+    DrawStaffAt(graphics, currentStaffTop, config);
+    DrawTrebleClefAt(graphics, currentStaffTop, config);
+    if (currentPage == 0) {
         DrawTimeSignatureAt(graphics, config.leftMargin + 55, currentStaffTop, config);
     }
 
-    for (size_t i = 0; i < chords.size(); ++i) {
+    for (size_t i = chordStart; i <= chordEnd && i < chords.size(); ++i) {
         const auto& chord = chords[i];
 
         if (chord.measure > currentMeasure) {
-            if (currentStaffTop + 4 * config.lineSpacing > 0 && currentStaffTop < height) {
-                DrawMeasureBarAt(graphics, currentX, currentStaffTop, config);
-            }
+            DrawMeasureBarAt(graphics, currentX, currentStaffTop, config);
             currentMeasure = chord.measure;
             currentX += 20;
         }
 
         int spacing = GetNoteSpacing(chord.duration);
-
-        // 扩大可见区域检测范围
-        int visibleMargin = 150;
-        if (currentStaffTop + visibleMargin > 0 && currentStaffTop - visibleMargin < height) {
-            DrawChordAt(graphics, currentX, currentStaffTop, chord.notes, chord.duration, config);
-        }
-
+        DrawChordAt(graphics, currentX, currentStaffTop, chord.notes, chord.duration, config);
         currentX += spacing;
 
         const int rightBoundary = width - config.rightMargin - 40;
-        if (currentX > rightBoundary && i < chords.size() - 1) {
-            // 使用当前行的计算高度
-            int lineHeight = (currentLine < lineHeights.size()) ? lineHeights[currentLine] : 180;
+        if (currentX > rightBoundary && i < chordEnd) {
+            // 原始行高 + 额外分配的间距
+            int lineHeight = (currentLineIdx < lineHeights.size()) ? lineHeights[currentLineIdx] : 180;
+            lineHeight += extraPerGap;
             
             currentX = config.leftMargin + 100;
             currentStaffTop += lineHeight;
-            currentLine++;
+            currentLineIdx++;
 
-            if (currentStaffTop + 4 * config.lineSpacing > 0 && currentStaffTop < height) {
+            if (currentLineIdx < endLineIdx) {
                 DrawStaffAt(graphics, currentStaffTop, config);
                 DrawTrebleClefAt(graphics, currentStaffTop, config);
             }
@@ -230,7 +302,8 @@ void SheetRenderer::Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& c
         }
     }
 
-    if (currentStaffTop + 4 * config.lineSpacing > 0 && currentStaffTop < height) {
+    // 最后一行绘制结束线（仅在最后一页）
+    if (chordEnd >= chords.size() - 1) {
         DrawEndBarAt(graphics, currentX, currentStaffTop, config);
     }
 
