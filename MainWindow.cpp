@@ -11,6 +11,15 @@
 #include <windowsx.h>      // 获取控制参数宏
 #include <shellapi.h>      // 拖拽文件支持
 #include <commctrl.h>      // 现代控件
+#include <fstream>
+#include <iostream>
+static void LogDebug(const std::string& msg) {
+    std::string out = "[APP] " + msg + "\n";
+    OutputDebugStringA(out.c_str());
+    std::cerr << out;
+    std::ofstream ofs("d:\\debug_log_absolute.txt", std::ios::app);
+    if(ofs) ofs << out;
+}
 
 // stb_image_write 用于 PNG/JPEG 导出
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -23,6 +32,10 @@ static MainWindow* g_window = nullptr;
 
 // 静态函数：窗口过程，处理所有窗口消息
 LRESULT CALLBACK MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_AUDIO_PARSED) {
+        std::ofstream ofs("debug_log.txt", std::ios::app);
+        ofs << "WndProc received WM_AUDIO_PARSED" << std::endl;
+    }
     // 确保在任何地方都能获取到主窗口实例
     if (!g_window) {
         if (msg == WM_NCCREATE) {
@@ -114,11 +127,14 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     switch (msg) {
         // 自定义消息：处理音频解析完成后的刷新
     case WM_AUDIO_PARSED: {
+        LogDebug("Handling WM_AUDIO_PARSED in HandleMessage");
         parseProgress = 100;
         
         // 计算总页数并重置到第一页
         RECT sheetRect = { 0, 0, SHEET_WIDTH, SHEET_HEIGHT };
+        LogDebug("Calculating total pages...");
         totalPages = SheetRenderer::CalculateTotalPages(sheetRect, chords, zoomScale);
+        LogDebug("Total pages: " + std::to_string(totalPages));
         currentPage = 0;
         UpdatePageControls();
         
@@ -126,6 +142,7 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, TRUE);
         InvalidateRect(GetDlgItem(hwnd, ID_STATUSBAR), NULL, FALSE);
         UpdateWindow(hwnd);
+        LogDebug("WM_AUDIO_PARSED Handled.");
         return 0;
     }
 
@@ -838,6 +855,7 @@ void MainWindow::OnDropFiles(HDROP hDrop) {
 
 // 处理音频文件（共用逻辑）
 void MainWindow::ProcessAudioFile(const std::wstring& filePath) {
+    LogDebug("ProcessAudioFile called");
     currentFilePath = filePath;
     m_player.Stop(); // 停止当前播放
     SetWindowTextW(GetDlgItem(hwnd, ID_BTN_PLAY), L"▶ 播放");
@@ -850,25 +868,29 @@ void MainWindow::ProcessAudioFile(const std::wstring& filePath) {
 
     // 启动线程解析音频文件
     std::thread parseThread([this]() {
-        // 解析音频文件
-        auto parsedChords = ParseAudio(currentFilePath);
+            LogDebug("Thread started for: " + std::string(currentFilePath.begin(), currentFilePath.end()));
+            // 解析音频文件
+            auto parsedChords = ParseAudio(currentFilePath);
+            LogDebug("ParseAudio returned. Chords count: " + std::to_string(parsedChords.size()));
 
-        // 处理数据：检测音符组
-        chords = std::move(parsedChords);
-        DetectNoteGroups();
-        hasNotes = !chords.empty();
-        isProcessing = false;
+            // 处理数据：检测音符组
+            chords = std::move(parsedChords);
+            DetectNoteGroups();
+            LogDebug("DetectNoteGroups finished.");
+            hasNotes = !chords.empty();
+            isProcessing = false;
 
-        // 更新UI：启用保存按钮，并刷新窗口
-        if (hasNotes) {
-            EnableWindow(GetDlgItem(hwnd, ID_BTN_SAVE), TRUE);
-            EnableWindow(GetDlgItem(hwnd, ID_BTN_PLAY), TRUE);
-            // 重绘保存按钮
-            InvalidateRect(GetDlgItem(hwnd, ID_BTN_SAVE), NULL, FALSE);
-            InvalidateRect(GetDlgItem(hwnd, ID_BTN_PLAY), NULL, FALSE);
-        }
-        PostMessageW(hwnd, WM_AUDIO_PARSED, 0, 0);
-        });
+            // 更新UI：启用保存按钮，并刷新窗口
+            if (hasNotes) {
+                EnableWindow(GetDlgItem(hwnd, ID_BTN_SAVE), TRUE);
+                EnableWindow(GetDlgItem(hwnd, ID_BTN_PLAY), TRUE);
+                // 重绘保存按钮
+                InvalidateRect(GetDlgItem(hwnd, ID_BTN_SAVE), NULL, FALSE);
+                InvalidateRect(GetDlgItem(hwnd, ID_BTN_PLAY), NULL, FALSE);
+            }
+            LogDebug("Posting WM_AUDIO_PARSED");
+            PostMessageW(hwnd, WM_AUDIO_PARSED, 0, 0);
+            });
     parseThread.detach(); // 分离线程，允许独立运行
 }
 
@@ -907,7 +929,7 @@ std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
     }
     auto detectedChords = NoteDetector::DetectChords(pcmData, info.sampleRate, detectedBPM, [this](int progress) {
         PostMessageW(hwnd, WM_PROGRESS, progress, 0);
-    }, preset);
+    }, preset, &beatInfo);
 
     detectedTimeSigNumerator = beatInfo.beatsPerMeasure;
     detectedTimeSigDenominator = beatInfo.beatUnit;

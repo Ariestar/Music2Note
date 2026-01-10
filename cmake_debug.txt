@@ -1,0 +1,14 @@
+-- Selecting Windows SDK version 10.0.22621.0 to target Windows 10.0.26200.
+-- The CXX compiler identification is unknown
+-- The C compiler identification is unknown
+CMake Error at CMakeLists.txt:3 (project):
+  No CMAKE_CXX_COMPILER could be found.
+
+
+
+CMake Error at CMakeLists.txt:3 (project):
+  No CMAKE_C_COMPILER could be found.
+
+
+
+-- Configuring incomplete, errors occurred!

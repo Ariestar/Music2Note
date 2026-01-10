@@ -83,7 +83,9 @@ std::vector<std::pair<size_t, size_t>> SheetRenderer::CalculateLineRanges(
             currentMeasure = 0;
         }
     }
-    lineRanges.push_back({lineStart, chords.size() - 1});
+    if (lineStart < chords.size()) {
+        lineRanges.push_back({lineStart, chords.size() - 1});
+    }
     return lineRanges;
 }
 
@@ -856,6 +858,12 @@ int SheetRenderer::PitchToStaffPosition(int pitch) {
     // 一个八度有 7 个音级（白键位置）
     int octave = pitch / 12;
     int noteInOctave = pitch % 12;
+    if (noteInOctave < 0) {
+        noteInOctave += 12;
+        octave -= 1;
+    }
+    // Safety check
+    if (noteInOctave < 0 || noteInOctave >= 12) noteInOctave = 0;
     
     // 每个八度内半音到音级的映射（C=0, D=1, E=2, F=3, G=4, A=5, B=6）
     // 半音: C(0), C#(1), D(2), D#(3), E(4), F(5), F#(6), G(7), G#(8), A(9), A#(10), B(11)

@@ -1,0 +1,181 @@
+[NoteDetector] DetectChords started. PCM size: 30870
+[NoteDetector] Fallback Accepted: frame=8 pitch=69 conf=0.947476 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=9 pitch=69 conf=0.988043 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=10 pitch=69 conf=0.994323 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=11 pitch=69 conf=0.996242 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=12 pitch=69 conf=0.997171 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=13 pitch=69 conf=0.997726 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=26 pitch=69 conf=0.998097 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=27 pitch=69 conf=0.998419 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=28 pitch=69 conf=0.999396 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=29 pitch=69 conf=0.999899 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=30 pitch=69 conf=0.999898 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=31 pitch=69 conf=0.999899 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=32 pitch=69 conf=0.999899 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=33 pitch=69 conf=0.980881 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=34 pitch=69 conf=0.978878 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=35 pitch=69 conf=0.976396 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=36 pitch=69 conf=0.973427 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=37 pitch=69 conf=0.971692 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=38 pitch=69 conf=0.971697 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=39 pitch=69 conf=0.971624 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=40 pitch=69 conf=0.971558 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=41 pitch=69 conf=0.999414 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=42 pitch=69 conf=0.999473 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=43 pitch=69 conf=0.999520 thr=0.520000
+[NoteDetector] Fallback Accepted: frame=44 pitch=69 conf=0.999684 thr=0.520000
+[NoteDetector] Phase: Gap Filling
+[NoteDetector] Phase: Stable Filtering
+[NoteDetector] Phase: Viterbi
+[NoteDetector] Phase: Onset Detection
+[NoteDetector] Phase: Beat Analysis
+[NoteDetector] Phase: Segment Processing Loop
+[NoteDetector] DetectChords finishing. Chords found: 1
+[NoteDetector] DetectChords started. PCM size: 30870
+[NoteDetector] Fallback Accepted: frame=8 pitch=69 conf=0.947476 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=9 pitch=69 conf=0.988043 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=10 pitch=69 conf=0.994323 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=11 pitch=69 conf=0.996242 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=12 pitch=69 conf=0.997171 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=13 pitch=69 conf=0.997726 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=26 pitch=69 conf=0.998097 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=27 pitch=69 conf=0.998419 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=28 pitch=69 conf=0.999396 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=29 pitch=69 conf=0.999899 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=30 pitch=69 conf=0.999898 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=31 pitch=69 conf=0.999899 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=32 pitch=69 conf=0.999899 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=33 pitch=69 conf=0.980881 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=34 pitch=69 conf=0.978878 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=35 pitch=69 conf=0.976396 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=36 pitch=69 conf=0.973427 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=37 pitch=69 conf=0.971692 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=38 pitch=69 conf=0.971697 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=39 pitch=69 conf=0.971624 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=40 pitch=69 conf=0.971558 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=41 pitch=69 conf=0.999414 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=42 pitch=69 conf=0.999473 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=43 pitch=69 conf=0.999520 thr=0.700000
+[NoteDetector] Fallback Accepted: frame=44 pitch=69 conf=0.999684 thr=0.700000
+[NoteDetector] Phase: Gap Filling
+[NoteDetector] Phase: Stable Filtering
+[NoteDetector] Phase: Onset Detection
+[NoteDetector] Phase: Beat Analysis
+[NoteDetector] Phase: Segment Processing Loop
+[NoteDetector] DetectChords finishing. Chords found: 3
+[NoteDetector] DetectChords started. PCM size: 30870
+[NoteDetector] Fallback Accepted: frame=8 pitch=60 conf=0.861994 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=9 pitch=60 conf=0.968224 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=10 pitch=60 conf=0.984598 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=11 pitch=60 conf=0.989795 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=12 pitch=60 conf=0.992347 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=27 pitch=60 conf=0.993863 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=28 pitch=60 conf=0.994867 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=29 pitch=60 conf=0.995869 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=30 pitch=60 conf=0.998636 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=31 pitch=60 conf=0.999867 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=32 pitch=60 conf=0.999867 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=33 pitch=60 conf=0.999867 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=34 pitch=60 conf=0.965302 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=35 pitch=60 conf=0.955427 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=36 pitch=60 conf=0.950534 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=40 pitch=84 conf=0.637787 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=41 pitch=84 conf=0.839855 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=42 pitch=84 conf=0.992627 thr=0.480000
+[NoteDetector] Fallback Accepted: frame=43 pitch=84 conf=0.999688 thr=0.480000
+[NoteDetector] Phase: Gap Filling
+[NoteDetector] Phase: Stable Filtering
+[NoteDetector] Phase: Viterbi
+[NoteDetector] Phase: Onset Detection
+[NoteDetector] Phase: Beat Analysis
+[NoteDetector] Phase: Segment Processing Loop
+[NoteDetector] DetectChords finishing. Chords found: 2
+[NoteDetector] DetectChords started. PCM size: 30870
+[NoteDetector] Fallback Accepted: frame=8 pitch=60 conf=0.861994 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=9 pitch=60 conf=0.968224 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=10 pitch=60 conf=0.984598 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=11 pitch=60 conf=0.989795 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=12 pitch=60 conf=0.992347 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=27 pitch=60 conf=0.993863 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=28 pitch=60 conf=0.994867 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=29 pitch=60 conf=0.995869 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=30 pitch=60 conf=0.998636 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=31 pitch=60 conf=0.999867 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=32 pitch=60 conf=0.999867 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=33 pitch=60 conf=0.999867 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=34 pitch=60 conf=0.965302 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=35 pitch=61 conf=0.937308 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=36 pitch=118 conf=0.727618 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=37 pitch=117 conf=0.889281 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=38 pitch=117 conf=0.928372 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=39 pitch=117 conf=0.945719 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=40 pitch=117 conf=0.955458 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=41 pitch=117 conf=0.961770 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=42 pitch=117 conf=0.966106 thr=0.600000
+[NoteDetector] Fallback Accepted: frame=43 pitch=117 conf=0.966516 thr=0.600000
+[NoteDetector] Phase: Gap Filling
+[NoteDetector] Phase: Stable Filtering
+[NoteDetector] Phase: Viterbi
+[NoteDetector] Phase: Onset Detection
+[NoteDetector] Phase: Beat Analysis
+[NoteDetector] Phase: Segment Processing Loop
+[NoteDetector] DetectChords finishing. Chords found: 2
+[NoteDetector] DetectChords started. PCM size: 44100
+[NoteDetector] Poly Peaks Used: frame=0 count=7
+[NoteDetector] Poly Peaks Used: frame=1 count=7
+[NoteDetector] Poly Peaks Used: frame=2 count=3
+[NoteDetector] Poly Peaks Used: frame=3 count=2
+[NoteDetector] Poly Peaks Used: frame=4 count=2
+[NoteDetector] Poly Peaks Used: frame=5 count=3
+[NoteDetector] Poly Peaks Used: frame=6 count=6
+[NoteDetector] Poly Peaks Used: frame=7 count=8
+[NoteDetector] Poly Peaks Used: frame=8 count=8
+[NoteDetector] Poly Peaks Used: frame=9 count=8
+[NoteDetector] Poly Peaks Used: frame=10 count=6
+[NoteDetector] Poly Peaks Used: frame=11 count=5
+[NoteDetector] Poly Peaks Used: frame=12 count=3
+[NoteDetector] Poly Peaks Used: frame=13 count=5
+[NoteDetector] Poly Peaks Used: frame=14 count=3
+[NoteDetector] Poly Peaks Used: frame=19 count=3
+[NoteDetector] Poly Peaks Used: frame=20 count=7
+[NoteDetector] Poly Peaks Used: frame=21 count=8
+[NoteDetector] Poly Peaks Used: frame=24 count=8
+[NoteDetector] Poly Peaks Used: frame=25 count=8
+[NoteDetector] Poly Peaks Used: frame=26 count=8
+[NoteDetector] Poly Peaks Used: frame=27 count=6
+[NoteDetector] Poly Peaks Used: frame=28 count=7
+[NoteDetector] Poly Peaks Used: frame=29 count=7
+[NoteDetector] Poly Peaks Used: frame=30 count=6
+[NoteDetector] Poly Peaks Used: frame=31 count=5
+[NoteDetector] Poly Peaks Used: frame=32 count=5
+[NoteDetector] Poly Peaks Used: frame=34 count=4
+[NoteDetector] Poly Peaks Used: frame=35 count=5
+[NoteDetector] Poly Peaks Used: frame=36 count=8
+[NoteDetector] Poly Peaks Used: frame=46 count=3
+[NoteDetector] Poly Peaks Used: frame=47 count=4
+[NoteDetector] Poly Peaks Used: frame=48 count=2
+[NoteDetector] Poly Peaks Used: frame=49 count=2
+[NoteDetector] Poly Peaks Used: frame=50 count=3
+[NoteDetector] Poly Peaks Used: frame=51 count=4
+[NoteDetector] Poly Peaks Used: frame=52 count=4
+[NoteDetector] Poly Peaks Used: frame=53 count=3
+[NoteDetector] Poly Peaks Used: frame=54 count=5
+[NoteDetector] Poly Peaks Used: frame=55 count=8
+[NoteDetector] Poly Peaks Used: frame=56 count=8
+[NoteDetector] Poly Peaks Used: frame=57 count=8
+[NoteDetector] Poly Peaks Used: frame=58 count=8
+[NoteDetector] Poly Peaks Used: frame=59 count=8
+[NoteDetector] Poly Peaks Used: frame=60 count=8
+[NoteDetector] Poly Peaks Used: frame=61 count=8
+[NoteDetector] Poly Peaks Used: frame=62 count=8
+[NoteDetector] Poly Peaks Used: frame=65 count=8
+[NoteDetector] Poly Peaks Used: frame=66 count=3
+[NoteDetector] Poly Peaks Used: frame=69 count=5
+[NoteDetector] Poly Peaks Used: frame=70 count=4
+[NoteDetector] Phase: Gap Filling
+[NoteDetector] Phase: Stable Filtering
+[NoteDetector] Phase: Viterbi
+[NoteDetector] Phase: Onset Detection
+[NoteDetector] Phase: Beat Analysis
+[NoteDetector] Phase: Segment Processing Loop
+[NoteDetector] DetectChords finishing. Chords found: 7

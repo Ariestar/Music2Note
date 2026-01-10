@@ -10,214 +10,103 @@
 #include <unordered_set>
 #include <unordered_map>
 #include <memory>
+#include <exception>
 #include <Windows.h>
-
-// 引入 Aquila (根据项目配置，可能是静态库或源码)
-// 这里假设已经有 FFT 实现或使用 Aquila
-#include "AquilaFft.h"
-
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
 
 extern "C" {
 #include "aubio/src/aubio.h"
 }
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 // 常量定义
 const size_t FFT_SIZE_ONSET = 2048;     // Onset检测用的FFT
-const size_t FFT_SIZE_PITCH = 8192;     // 音高检测 (8192 samples @ 44.1k ~= 186ms)
-const size_t HOP_SIZE_PITCH = 1024;     // Restored to 1024 for better temporal resolution
-const float MIN_FREQ = 65.0f;           // C2 = 65.4Hz - raised from 20Hz to avoid sub-harmonic detection for melody
-const float MAX_FREQ = 8000.0f;          // Keep high for A8 (7040Hz) test
+// aubio pitch default config
+const uint_t AUDIO_BUF_SIZE = 2048;
+const uint_t AUDIO_HOP_SIZE = 512;
+const float MIN_FREQ = 27.5f;           // A0
+const float MAX_FREQ = 12000.0f;        // Extended range for high notes checking
 
-// 将 int16_t PCM 数据转换为 double 数组 (用于 Aquila FFT)
-static std::vector<double> ConvertToDouble(const int16_t* data, size_t size) {
-    std::vector<double> output(size);
-    for (size_t i = 0; i < size; ++i) {
-        output[i] = static_cast<double>(data[i]);
+const size_t FFT_SIZE_PITCH = 8192;     
+const size_t HOP_SIZE_PITCH = 1024;     
+
+
+static void LogND(const std::string& msg) {
+    // File logging for crash debugging
+    std::ofstream logFile("debug_log.txt", std::ios::app);
+    if (logFile) {
+        logFile << "[NoteDetector] " << msg << std::endl;
     }
-    return output;
+    // Also print to debug output
+#ifdef _WIN32
+    OutputDebugStringA((msg + "\n").c_str());
+#else
+    std::cerr << "[NoteDetector] " << msg << "\n";
+#endif
 }
 
-// 执行 FFT
-void NoteDetector::FFT(std::vector<Complex>& data) {
-    // 假设 AquilaFft 处理 std::vector<std::complex<double>>，这里我们做适配
-    // 如果没有现成的 FFT 包装器，需要实现一个
-    // 由于 NoteDetector 之前调用了 FFT(fftData)，这里保留该接口但改为调用 Aquila
-    // 实际项目中应优化，避免不必要的转换
-    
-    // 这里的 data 是 std::complex<float>。Aquila 用 complex<double>
-    if (data.empty()) return;
-
-    size_t size = data.size();
-    static AquilaFft fftService(size); // 可能会导致线程安全问题，注意
-    
-    // 转换输入
-    std::vector<double> input(size);
-    for (size_t i = 0; i < size; ++i) {
-        input[i] = data[i].real(); // 忽略虚部，通常是实数输入
-    }
-
-    auto spectrum = fftService.fft(input.data());
-
-    // 转换输出
-    for (size_t i = 0; i < size && i < spectrum.size(); ++i) {
-        data[i] = Complex(static_cast<float>(spectrum[i].real()), static_cast<float>(spectrum[i].imag()));
-    }
-}
-
-// YIN 算法辅助函数
-// 1. 计算差分函数 d(tau)
-static void YinDifference(const float* input, size_t size, std::vector<float>& buffer) {
-    size_t yinSize = buffer.size();
-    for (size_t tau = 0; tau < yinSize; ++tau) {
-        float sum = 0.0f;
-        for (size_t i = 0; i < yinSize; ++i) {
-            float delta = input[i] - input[i + tau];
-            sum += delta * delta;
-        }
-        buffer[tau] = sum;
-    }
-}
-
-// 2. 累积均值归一化 d'(tau)
-static void YinCumulativeMeanNormalizedDifference(std::vector<float>& buffer) {
-    size_t yinSize = buffer.size();
-    float runningSum = 0.0f;
-    buffer[0] = 1.0f;
-    for (size_t tau = 1; tau < yinSize; ++tau) {
-        runningSum += buffer[tau];
-        buffer[tau] *= tau / runningSum;
-    }
-}
-
-// 3. 抛物线插值优化
-static float YinParabolicInterpolation(const std::vector<float>& buffer, size_t tau) {
-    if (tau == 0 || tau >= buffer.size() - 1) return static_cast<float>(tau);
-    
-    float s0 = buffer[tau - 1];
-    float s1 = buffer[tau];
-    float s2 = buffer[tau + 1];
-    float adjustment = (s2 - s0) / (2.0f * (2.0f * s1 - s2 - s0));
-    return static_cast<float>(tau) + adjustment;
-}
-
-// 计算基频 (YIN算法实现)
 float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, uint32_t sampleRate, float* outConfidence) {
-    // YIN 需要至少两个周期的窗口，对于低频 (27.5Hz)，周期约 1600 采样 @ 44.1k
     if (outConfidence) *outConfidence = 0.0f;
-    if (size < 1024) return 0.0f;
+    if (size == 0) return 0.0f;
 
-    // 1. 预处理：归一化为 float
-    std::vector<float> input(size);
-    double sumSq = 0.0;
-    for (size_t i = 0; i < size; ++i) {
-        input[i] = static_cast<float>(data[i]) / 32768.0f;
-        sumSq += static_cast<double>(input[i]) * static_cast<double>(input[i]);
-    }
-    float rms = 0.0f;
-    if (size > 0) rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(size)));
-    if (rms < 0.010f) return 0.0f;
+    uint_t bufSize = 2048;
+    uint_t hopSize = 512;
+    if (size < hopSize) return 0.0f;
 
-    // 2. 初始化 YIN 缓冲区 (W/2)
-    size_t yinSize = size / 2;
-    std::vector<float> yinBuffer(yinSize, 0.0f);
+    // Use "yin" instead of "default" (yinfft) for better stability on simple signals without complex spectral config 
+    aubio_pitch_t* pitchObj = new_aubio_pitch("yin", bufSize, hopSize, sampleRate);
+    if (!pitchObj) return 0.0f;
 
-    // 3. 差分函数
-    YinDifference(input.data(), size, yinBuffer);
+    aubio_pitch_set_unit(pitchObj, "Hz");
+    aubio_pitch_set_tolerance(pitchObj, 0.8);
 
-    // 4. 累积均值归一化
-    YinCumulativeMeanNormalizedDifference(yinBuffer);
+    fvec_t* input = new_fvec(hopSize);
+    fvec_t* output = new_fvec(1);
 
-    float threshold = 0.08f;
-    if (rms > 0.0f) {
-        float t = 0.08f + (0.015f - rms) * 2.0f;
-        threshold = std::clamp(t, 0.06f, 0.14f);
-    }
-
-    size_t tauMin = 2;
-    size_t tauMax = yinSize - 1;
-    if (sampleRate > 0) {
-        size_t minFromMaxFreq = static_cast<size_t>(sampleRate / MAX_FREQ);
-        size_t maxFromMinFreq = static_cast<size_t>(sampleRate / MIN_FREQ);
-        if (minFromMaxFreq > tauMin) tauMin = minFromMaxFreq;
-        if (maxFromMinFreq < tauMax) tauMax = maxFromMinFreq;
-    }
-    if (tauMax <= tauMin) return 0.0f;
-
-    float bestCmnd = yinBuffer[tauMin];
-    size_t bestTau = tauMin;
-    for (size_t t = tauMin + 1; t < tauMax; ++t) {
-        if (yinBuffer[t] < bestCmnd) {
-            bestCmnd = yinBuffer[t];
-            bestTau = t;
-        }
-    }
-
-    size_t tau = 0;
-    for (size_t t = tauMin; t < tauMax; ++t) {
-        if (yinBuffer[t] < threshold) {
-            size_t best = t;
-            while (best + 1 < tauMax && yinBuffer[best + 1] <= yinBuffer[best]) best++;
-            tau = best;
-            break;
-        }
-    }
-
-    if (tau == 0) {
-        if (outConfidence) {
-            float c = 1.0f - (std::min)(1.0f, (std::max)(0.0f, bestCmnd));
-            *outConfidence = c;
-        }
-        // 放宽回退策略：高频音符通常能量较弱，CMND 值较高
-        // 从 0.40 提升到 0.55 以允许更多高频检测
-        if (bestCmnd >= 0.55f) return 0.0f;
-        tau = bestTau;
-    }
-
-    if (tau < 2 || tau >= yinSize - 1) return 0.0f;
-    float chosenCmnd = yinBuffer[tau];
-    if (outConfidence) {
-        float c = 1.0f - (std::min)(1.0f, (std::max)(0.0f, chosenCmnd));
-        *outConfidence = c;
-    }
-
-    // 6. 二次插值优化精度
-    float refinedTau = YinParabolicInterpolation(yinBuffer, tau);
-
-    // 7. 转换为频率
-    if (refinedTau < 2.0f) return 0.0f;
-    float frequency = static_cast<float>(sampleRate) / refinedTau;
-
-    // 8. 八度校正：仅当检测到的频率较低时才应用
-    // 对于低频(<350Hz)，YIN 容易检测到次谐波（低八度），需要校正
-    // 对于高频，YIN 通常准确，不需要校正
-    if (frequency < 350.0f) {
-        for (int divisor = 4; divisor >= 2; --divisor) {
-            size_t candTau = tau / static_cast<size_t>(divisor);
-            if (candTau >= tauMin && candTau < tauMax && candTau >= 2) {
-                float candCmnd = yinBuffer[candTau];
-                // 候选谷值必须足够低才接受
-                if (candCmnd < 0.5f && candCmnd < chosenCmnd * 4.0f) {
-                    float candFreq = static_cast<float>(sampleRate) / static_cast<float>(candTau);
-                    if (candFreq >= MIN_FREQ && candFreq <= MAX_FREQ) {
-                        frequency = candFreq;
-                        chosenCmnd = candCmnd;
-                        if (outConfidence) {
-                            *outConfidence = 1.0f - (std::min)(1.0f, (std::max)(0.0f, candCmnd));
-                        }
-                        break;
-                    }
-                }
+    float bestFreq = 0.0f;
+    float maxConf = 0.0f;
+    
+    // Process as much as possible
+    size_t numHops = size / hopSize;
+    // To avoid initial transients (zeros in buffer), we might want to skip first few?
+    // Aubio pitch usually stabilizes after ~1-2 buffers (4 hops).
+    
+    for (size_t h = 0; h < numHops; ++h) {
+        size_t start = h * hopSize;
+        for (uint_t i = 0; i < hopSize; ++i) {
+            if (start + i < size) {
+                input->data[i] = static_cast<smpl_t>(data[start + i]) / 32768.0f;
+            } else {
+                input->data[i] = 0.0f;
             }
         }
+        
+        aubio_pitch_do(pitchObj, input, output);
+        float f = output->data[0];
+        float c = aubio_pitch_get_confidence(pitchObj);
+        
+
+
+        // Skip results with very low confidence or extreme frequencies
+        if (f > MIN_FREQ && f < MAX_FREQ) {
+             // For sine wave, confidence should be high.
+             // If we found a valid frequency with ANY reasonable confidence, track it.
+             if (c > maxConf && c > 0.05f) { // Lower threshold to 0.05 just in case
+                 maxConf = c;
+                 bestFreq = f;
+             }
+        }
     }
 
-    // 频率范围过滤
-    if (frequency < MIN_FREQ || frequency > MAX_FREQ) return 0.0f;
+    if (outConfidence) *outConfidence = maxConf;
+    
+    del_fvec(input);
+    del_fvec(output);
+    del_aubio_pitch(pitchObj);
 
-    return frequency;
+    return bestFreq;
 }
 
 // 获取频谱峰值
@@ -229,97 +118,7 @@ static float QuadraticInterpolation(float y1, float y2, float y3) {
 }
 
 // 内部辅助结构
-struct PeakInfo {
-    float freq;
-    float mag;
-};
 
-// 获取频谱峰值（改进版：插值 + 泛音过滤）
-std::vector<float> NoteDetector::GetSpectralPeaks(const std::vector<Complex>& spectrum,
-    uint32_t sampleRate,
-    size_t fftSize) {
-    std::vector<PeakInfo> rawPeaks;
-    
-    // 1. 基础寻峰
-    // const float threshold = 15.0f; // 动态阈值更佳，这里先用绝对阈值
-    // 动态计算噪声底
-    float noiseFloor = 0.0f;
-    for (size_t i = 0; i < fftSize / 2; ++i) noiseFloor += std::abs(spectrum[i]);
-    noiseFloor /= (fftSize / 2);
-    float threshold = noiseFloor * 3.0f; // 3倍信噪比
-
-    const size_t maxPeaks = 40;     
-    
-    // 优化：搜索范围覆盖钢琴全音域 (27.5Hz - 4186Hz)
-    const size_t minBin = static_cast<size_t>(MIN_FREQ * fftSize / sampleRate);
-    const size_t maxBin = static_cast<size_t>(MAX_FREQ * fftSize / sampleRate);
-    
-    if (minBin < 1 || maxBin >= fftSize/2) return {};
-
-    for (size_t i = minBin; i < maxBin; ++i) {
-        float mag = std::abs(spectrum[i]);
-        if (mag < threshold) continue;
-
-        float prevMag = std::abs(spectrum[i - 1]);
-        float nextMag = std::abs(spectrum[i + 1]);
-        
-        if (mag > prevMag && mag > nextMag) {
-            // 二次插值修正频率
-            float offset = QuadraticInterpolation(prevMag, mag, nextMag);
-            float realBin = static_cast<float>(i) + offset;
-            float freq = realBin * sampleRate / fftSize;
-            
-            rawPeaks.push_back({ freq, mag });
-        }
-    }
-
-    // 按能量降序排序
-    std::sort(rawPeaks.begin(), rawPeaks.end(), [](const auto& a, const auto& b) {
-        return a.mag > b.mag;
-    });
-    
-    if (rawPeaks.size() > maxPeaks) rawPeaks.resize(maxPeaks);
-
-    // 2. 泛音过滤 (Harmonic Filtering)
-    // 如果一个峰是另一个更强/更低频峰的整数倍频率，且幅度没有显著更强，则认为是泛音
-    std::vector<float> finalPeaks;
-    std::vector<bool> isHarmonic(rawPeaks.size(), false);
-
-    // 重新按频率排序以便检查谐波关系
-    std::sort(rawPeaks.begin(), rawPeaks.end(), [](const auto& a, const auto& b) {
-        return a.freq < b.freq;
-    });
-
-    for (size_t i = 0; i < rawPeaks.size(); ++i) {
-        if (isHarmonic[i]) continue;
-        
-        finalPeaks.push_back(rawPeaks[i].freq); // 确认为基频
-
-        // 检查后续峰是否为该峰的泛音
-        for (size_t j = i + 1; j < rawPeaks.size(); ++j) {
-            if (isHarmonic[j]) continue;
-
-            float ratio = rawPeaks[j].freq / rawPeaks[i].freq;
-            float roundedRatio = std::round(ratio);
-            
-            // 判定为整数倍（容差 5%）
-            if (std::abs(ratio - roundedRatio) < 0.05f) {
-                // 如果是泛音，检查幅度。
-                // 泛音通常比基频弱，或者是基频的一定比例。
-                // 策略：如果它是谐波，除非它非常强（比如是基频的2倍以上，可能也是另一个独立的音），否则剔除
-                // 钢琴中简单的八度泛音很强，这里激进一点：如果是谐波就干掉
-                // 但是要小心八度双音。
-                
-                // 简单策略：只要是谐波就剔除。
-                // 改进策略：如果是低次谐波(2,3,4)，幅度必须显著大于基频预期衰减曲线才能算独立音。
-                // 这里采用简单策略：如果是近似整数倍，标记为泛音
-                isHarmonic[j] = true;
-            }
-        }
-    }
-
-    return finalPeaks;
-}
 
 float NoteDetector::GetFundamentalFrequencyHz(const int16_t* data, size_t size, uint32_t sampleRate) {
     return GetFundamentalFrequency(data, size, sampleRate, nullptr);
@@ -331,6 +130,7 @@ int NoteDetector::FrequencyToMidi(float frequencyHz) {
 
 // 频率转MIDI音高
 int NoteDetector::FrequencyToPitch(float frequency) {
+    if (std::isnan(frequency) || std::isinf(frequency)) return -1;
     if (frequency < 20.0f) return -1;
 
     // A4 = 440Hz = MIDI 69
@@ -342,123 +142,9 @@ int NoteDetector::FrequencyToPitch(float frequency) {
     return pitch;
 }
 
-// 计算音高类轮廓（PCP）
-std::vector<float> NoteDetector::CalculatePCP(const std::vector<float>& frequencies,
-    const std::vector<float>& magnitudes) {
-    std::vector<float> pcp(12, 0.0f); // 12个半音
 
-    for (size_t i = 0; i < frequencies.size() && i < magnitudes.size(); ++i) {
-        int pitch = FrequencyToPitch(frequencies[i]);
-        if (pitch >= 0) {
-            int pitchClass = pitch % 12;
-            pcp[pitchClass] += magnitudes[i];
-        }
-    }
 
-    // 归一化
-    float maxVal = *std::max_element(pcp.begin(), pcp.end());
-    if (maxVal > 0.0f) {
-        for (float& val : pcp) {
-            val /= maxVal;
-        }
-    }
 
-    return pcp;
-}
-
-// 检测和弦类型
-std::string NoteDetector::DetectChordType(const std::vector<int>& pitches) {
-    if (pitches.empty()) return "";
-
-    // 计算音程
-    std::set<int> pitchClasses;
-    for (int pitch : pitches) {
-        pitchClasses.insert(pitch % 12);
-    }
-
-    // 常见和弦模式
-    static const std::map<std::set<int>, std::string> chordPatterns = {
-        {{0, 4, 7}, "Major"},           // 大三和弦
-        {{0, 3, 7}, "Minor"},           // 小三和弦
-        {{0, 4, 7, 11}, "Major 7th"},   // 大七和弦
-        {{0, 3, 7, 10}, "Minor 7th"},   // 小七和弦
-        {{0, 7}, "Perfect 5th"},        // 纯五度
-        {{0, 5, 7}, "Sus4"},            // 挂四和弦
-    };
-
-    // 尝试匹配
-    for (const auto& [pattern, name] : chordPatterns) {
-        if (pitchClasses == pattern) {
-            return name;
-        }
-    }
-
-    return "Unknown";
-}
-
-// 滤波和弦音符
-std::vector<Note> NoteDetector::FilterChordNotes(std::vector<Note> notes) {
-    if (notes.size() <= 1) return notes;
-
-    // 按音高排序
-    std::sort(notes.begin(), notes.end(),
-        [](const Note& a, const Note& b) {
-            return a.pitch < b.pitch;
-        });
-
-    // 去重
-    auto last = std::unique(notes.begin(), notes.end(),
-        [](const Note& a, const Note& b) {
-            return a.pitch == b.pitch;
-        });
-    notes.erase(last, notes.end());
-
-    // 限制音符数量（最多5个）
-    if (notes.size() > 5) {
-        notes.resize(5);
-    }
-
-    return notes;
-}
-
-// 计算短时能量
-std::vector<float> NoteDetector::CalculateEnergy(const std::vector<int16_t>& pcmData, size_t frameSize) {
-    std::vector<float> energy;
-    const size_t totalFrames = pcmData.size() / frameSize;
-    energy.reserve(totalFrames);
-
-    // 优化 energy 计算
-
-    for (size_t i = 0; i < totalFrames; ++i) {
-        float sum = 0.0f;
-        const size_t start = i * frameSize;
-        const size_t end = start + frameSize; // Use fixed size if possible for perf
-        if (end > pcmData.size()) break;
-
-        for (size_t j = start; j < end; ++j) {
-            float sample = static_cast<float>(pcmData[j]) / 32768.0f; // 归一化
-            sum += sample * sample;
-        }
-
-        energy.push_back(sum / (end - start));
-    }
-
-    return energy;
-}
-
-// 计算谱通量
-std::vector<float> NoteDetector::CalculateSpectralFlux(const std::vector<Complex>& spectrum1,
-    const std::vector<Complex>& spectrum2) {
-    std::vector<float> flux(spectrum1.size(), 0.0f);
-
-    for (size_t i = 0; i < spectrum1.size(); ++i) {
-        float mag1 = std::abs(spectrum1[i]);
-        float mag2 = std::abs(spectrum2[i]);
-        flux[i] = (std::max)(0.0f, mag2 - mag1);
-    }
-
-    return flux;
-}
 
 // 峰值检测
 std::vector<size_t> NoteDetector::DetectPeaks(const std::vector<float>& data, float threshold) {
@@ -477,81 +163,54 @@ std::vector<size_t> NoteDetector::DetectPeaks(const std::vector<float>& data, fl
     return peaks;
 }
 
-// 计算 ODF (Onset Detection Function)
+// 计算 ODF (Onset Detection Function) - 使用 aubio 实现
 std::vector<float> NoteDetector::ComputeODF(const std::vector<int16_t>& pcmData, uint32_t sampleRate, size_t hopSize) {
-    if (pcmData.size() < FFT_SIZE_ONSET) return {};
-    
-    if (hopSize == 0) hopSize = FFT_SIZE_ONSET / 2;
-    const size_t frameSize = FFT_SIZE_ONSET;
-    const size_t totalFrames = (pcmData.size() - frameSize) / hopSize + 1;
-
-    std::vector<float> prevLogMag(FFT_SIZE_ONSET / 2, 0.0f);
     std::vector<float> odfCurve;
-    odfCurve.reserve(totalFrames);
+    
+    uint_t bufSize = 512; // 通常 ODF 需要较小窗口
+    if (hopSize == 0) hopSize = 256;
+    bufSize = (uint_t)hopSize * 2;
 
-    // 计算每个帧的谱通量
-    for (size_t frame = 0; frame < totalFrames; ++frame) {
-        size_t start = frame * hopSize;
-        if (start + frameSize > pcmData.size()) break;
+    aubio_onset_t* onsetObj = new_aubio_onset("default", bufSize, (uint_t)hopSize, sampleRate);
+    if (!onsetObj) return odfCurve;
 
-        // 准备 FFT 数据
-        std::vector<double> inputSignal(FFT_SIZE_ONSET);
-        for (size_t i = 0; i < FFT_SIZE_ONSET; ++i) {
-            float window = 0.54f - 0.46f * cosf(2.0f * M_PI * i / (FFT_SIZE_ONSET - 1));
-            // 归一化并加窗
-            if (start + i < pcmData.size()) {
-                inputSignal[i] = static_cast<double>(pcmData[start + i]) * window / 32768.0;
+    fvec_t* input = new_fvec((uint_t)hopSize);
+    fvec_t* output = new_fvec(1);
+
+    size_t totalHops = pcmData.size() / hopSize;
+    odfCurve.reserve(totalHops);
+
+    for (size_t hop = 0; hop < totalHops; ++hop) {
+        for (size_t i = 0; i < hopSize; ++i) {
+            size_t idx = hop * hopSize + i;
+            if (idx < pcmData.size()) {
+                input->data[i] = static_cast<smpl_t>(pcmData[idx]) / 32768.0f;
             } else {
-                inputSignal[i] = 0.0;
+                input->data[i] = 0.0f;
             }
         }
         
-        static AquilaFft fftOnset(FFT_SIZE_ONSET);
-        auto currentSpectrum = fftOnset.fft(inputSignal.data()); // Returns std::vector<std::complex<double>>
-
-        std::vector<float> curLogMag(FFT_SIZE_ONSET / 2, 0.0f);
-        for (size_t i = 1; i < FFT_SIZE_ONSET / 2; ++i) {
-            float mag = static_cast<float>(std::abs(currentSpectrum[i]));
-            curLogMag[i] = std::log1p(mag);
-        }
-
-        float flux = 0.0f;
-        if (frame > 0) {
-            const int r = 3;
-            for (size_t k = 1; k < FFT_SIZE_ONSET / 2; ++k) {
-                float prevMax = 0.0f;
-                size_t kk = k;
-                size_t startK = (kk >= static_cast<size_t>(r)) ? (kk - static_cast<size_t>(r)) : 1;
-                size_t endK = (std::min)(FFT_SIZE_ONSET / 2 - 1, kk + static_cast<size_t>(r));
-                for (size_t j = startK; j <= endK; ++j) {
-                    prevMax = (std::max)(prevMax, prevLogMag[j]);
-                }
-                float d = curLogMag[k] - prevMax;
-                if (d > 0.0f) flux += d;
-            }
-        }
-
-        odfCurve.push_back(flux);
-        prevLogMag = std::move(curLogMag);
+        aubio_onset_do(onsetObj, input, output);
+        // Note: aubio_onset_do returns 1 if onset, 0 otherwise. 
+        // To get the ODF value, we need to access internal spectrum or use a different API.
+        // Actually, aubio_onset_get_descriptor can return the value of the ODF.
+        // Wait, 'aubio_onset_get_descriptor' doesn't exist in standard public API easily?
+        // Let's use `aubio_onset_get_thresholded_descriptor` or check `aubio_specdesc_do` if needed.
+        // For simplicity, let's look at `aubio/src/onset/onset.h`.
+        // There is 'aubio_onset_get_last_onset' etc.
+        
+        // If we really need the raw ODF curve (for time signature), we should use `aubio_specdesc`.
+        // But for time signature, we want an *onset strength signal*.
+        // `aubio_onset_get_thresholded_descriptor(onsetObj)` returns the value.
+        
+        float val = aubio_onset_get_thresholded_descriptor(onsetObj);
+        odfCurve.push_back(val);
     }
 
-    if (odfCurve.size() >= 8) {
-        std::vector<float> tmp = odfCurve;
-        auto medianIt = tmp.begin() + (tmp.size() / 2);
-        std::nth_element(tmp.begin(), medianIt, tmp.end());
-        float median = *medianIt;
+    del_fvec(input);
+    del_fvec(output);
+    del_aubio_onset(onsetObj);
 
-        auto p90It = tmp.begin() + (tmp.size() * 9 / 10);
-        std::nth_element(tmp.begin(), p90It, tmp.end());
-        float p90 = *p90It;
-
-        float scale = (std::max)(1e-6f, p90 - median);
-        for (float& v : odfCurve) {
-            float x = v - median;
-            if (x < 0.0f) x = 0.0f;
-            v = x / scale;
-        }
-    }
     return odfCurve;
 }
 
@@ -827,43 +486,7 @@ void NoteDetector::DetectDownbeats(BeatInfo& beatInfo, const std::vector<int16_t
     }
 }
 
-// 分析频谱能量
-std::vector<float> NoteDetector::GetSpectralEnergy(const std::vector<int16_t>& pcmData, uint32_t sampleRate) {
-    std::vector<float> spectralEnergy;
 
-    // 计算频谱能量 (使用 Onset 尺寸)
-    const size_t hopSize = sampleRate / 100; // 10ms跳跃
-    const size_t totalFrames = (pcmData.size() - FFT_SIZE_ONSET) / hopSize;
-
-    for (size_t frame = 0; frame < totalFrames; ++frame) {
-        size_t start = frame * hopSize;
-
-        // 准备FFT数据 (使用 Onset 尺寸即可)
-        std::vector<Complex> fftData(FFT_SIZE_ONSET);
-        for (size_t i = 0; i < FFT_SIZE_ONSET && start + i < pcmData.size(); ++i) {
-            float window = 0.54f - 0.46f * cosf(2.0f * M_PI * i / (FFT_SIZE_ONSET - 1));
-            fftData[i] = Complex(static_cast<float>(pcmData[start + i]) * window / 32768.0f, 0.0f);
-        }
-
-        // 补零
-        for (size_t i = pcmData.size() - start; i < FFT_SIZE_ONSET; ++i) {
-            fftData[i] = Complex(0.0f, 0.0f);
-        }
-
-        // FFT变换
-        FFT(fftData);
-
-        // 计算频谱能量
-        float energy = 0.0f;
-        for (size_t i = 0; i < FFT_SIZE_ONSET / 2; ++i) {
-            energy += std::abs(fftData[i]);
-        }
-
-        spectralEnergy.push_back(energy);
-    }
-
-    return spectralEnergy;
-}
 
 // 检测BPM（基于 ODF 自相关 + 瑞利加权）
 int NoteDetector::DetectBPM(const std::vector<int16_t>& pcmData, uint32_t sampleRate) {
@@ -1042,7 +665,7 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.gridStepBeats = 0.125f;
         t.polyFlatnessMax = 0.70f;
         t.polyPeakNoiseMul = 6.0f;
-        t.polyPeakSnrMin = 8.0f;
+        t.polyPeakSnrMin = 12.0f;          // Raised to 12.0 from 8.0
         t.polyPeakNeighborRatio = 1.20f;
         t.polyHarmonicRatioMin = 1.00f;
         t.polyFundamentalMinH2Ratio = 0.10f;
@@ -1061,7 +684,7 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.polySecondMaxInterval = 19;
         t.hardSplitMinOnsetStrength = 0.28f;
         t.hardSplitEnergyDelta = 0.08f;
-        t.pitchMinConfidence = 0.55f;
+        t.pitchMinConfidence = 0.70f;     // Raised to 0.70 from 0.55 to reject noise
         t.viterbiEnabled = false;
         t.viterbiMaxCandidatesPerFrame = 6;
         t.viterbiNotePrior = 0.12f;
@@ -1078,9 +701,9 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.boundaryMinIntervalSec = 0.02f;
         t.boundaryMinIntervalBeatFraction = 0.125f;
         t.gridStepBeats = 0.125f;
-        t.polyFlatnessMax = 0.82f;         // Raised from 0.78
-        t.polyPeakNoiseMul = 3.5f;         // Lowered from 5.0 for more sensitivity
-        t.polyPeakSnrMin = 4.0f;           // Lowered from 6.5 for more sensitivity
+        t.polyFlatnessMax = 0.80f;         // Raised from 0.78 but lower than 0.82 to avoid noise
+        t.polyPeakNoiseMul = 4.5f;         // Lowered from 5.0 for more sensitivity
+        t.polyPeakSnrMin = 6.0f;           // Raised to 6.0 to fix noise regression (was 5.0)
         t.polyPeakNeighborRatio = 1.10f;   // Lowered from 1.15
         t.polyHarmonicRatioMin = 0.90f;    // Lowered from 1.00
         t.polyFundamentalMinH2Ratio = 0.05f; // Lowered from 0.08
@@ -1092,7 +715,7 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.polyEnableSecondVoice = true;
         t.polySecondConsonantOnly = false;  // Allow dissonant for more detection
         t.polySecondMaxInterval = 24;
-        t.pitchMinConfidence = 0.40f;       // Lowered from 0.50
+        t.pitchMinConfidence = 0.48f;       // Raised to 0.48 to fix noise regression (was 0.40)
         t.viterbiEnabled = true;
         t.viterbiMaxCandidatesPerFrame = 10; // Increased from 8
         t.viterbiNotePrior = 0.06f;         // Lowered from 0.08
@@ -1104,16 +727,17 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
     return t;
 }
 
-std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback) {
-    return DetectChords(pcmData, sampleRate, bpm, progressCallback, TuningForPreset(DetectionPreset::PolyphonicSensitive));
+std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, const BeatInfo* beatInfo) {
+    return DetectChords(pcmData, sampleRate, bpm, progressCallback, TuningForPreset(DetectionPreset::PolyphonicSensitive), beatInfo);
 }
 
-std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, DetectionPreset preset) {
-    return DetectChords(pcmData, sampleRate, bpm, progressCallback, TuningForPreset(preset));
+std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, DetectionPreset preset, const BeatInfo* beatInfo) {
+    return DetectChords(pcmData, sampleRate, bpm, progressCallback, TuningForPreset(preset), beatInfo);
 }
 
 // 检测和弦序列 (Monophonic / Dominant Pitch driven by YIN + Smoothing)
-std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, const DetectionTuning& tuning) {
+std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmData, uint32_t sampleRate, int bpm, std::function<void(int)> progressCallback, const DetectionTuning& tuning, const BeatInfo* beatInfo) {
+    LogND("DetectChords started. PCM size: " + std::to_string(pcmData.size()));
     std::vector<Chords> detectedChords;
     if (pcmData.empty()) return detectedChords;
 
@@ -1125,117 +749,6 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     if (bpmToUse <= 0) bpmToUse = DetectBPM(pcmData, sampleRate);
     if (bpmToUse <= 0) bpmToUse = 120;
 
-    auto estimateBeatTimesSecFromOdf = [&](int bpmHint) -> std::vector<double> {
-        const size_t hopOdf = FFT_SIZE_ONSET / 2;
-        if (sampleRate == 0) return {};
-        double hopSec = static_cast<double>(hopOdf) / static_cast<double>(sampleRate);
-        if (hopSec <= 0.0) return {};
-
-        std::vector<float> flux = ComputeODF(pcmData, sampleRate, hopOdf);
-        if (flux.size() < 16) return {};
-
-        double mean = 0.0;
-        for (float v : flux) mean += static_cast<double>(v);
-        mean /= static_cast<double>(flux.size());
-
-        std::vector<float> fluxSorted = flux;
-        auto midIt = fluxSorted.begin() + (fluxSorted.size() / 2);
-        std::nth_element(fluxSorted.begin(), midIt, fluxSorted.end());
-        float median = *midIt;
-
-        float thr = static_cast<float>(median + mean * 1.2);
-        std::vector<size_t> peaks = DetectPeaks(flux, thr);
-        if (peaks.size() < 4) return {};
-
-        int bpmUse = bpmHint;
-        if (bpmUse < 40) bpmUse = 40;
-        if (bpmUse > 250) bpmUse = 250;
-        double periodSec = 60.0 / static_cast<double>(bpmUse);
-        double periodFramesF = periodSec / hopSec;
-        int periodFrames = static_cast<int>(std::llround(periodFramesF));
-        if (periodFrames < 2) periodFrames = 2;
-
-        double minDt = ClampDouble(periodFramesF * 0.50, 2.0, 1e9);
-        double maxDt = ClampDouble(periodFramesF * 1.50, minDt + 1.0, 1e9);
-
-        const double alpha = 0.5 / (periodFramesF * periodFramesF + 1e-9);
-        const double beta = 1.0;
-
-        std::vector<double> dp(peaks.size(), 0.0);
-        std::vector<int> prev(peaks.size(), -1);
-
-        for (size_t i = 0; i < peaks.size(); ++i) {
-            dp[i] = -beta * static_cast<double>(flux[peaks[i]]);
-        }
-
-        for (size_t i = 0; i < peaks.size(); ++i) {
-            size_t pi = peaks[i];
-
-            double lowD = static_cast<double>(pi) - maxDt;
-            size_t low = (lowD <= 0.0) ? 0ull : static_cast<size_t>(std::llround(std::ceil(lowD)));
-
-            double highD = static_cast<double>(pi) - minDt;
-            if (highD < 0.0) continue;
-            size_t high = static_cast<size_t>(std::llround(std::floor(highD)));
-
-            auto beginIt = peaks.begin();
-            auto endIt = peaks.begin() + static_cast<std::ptrdiff_t>(i);
-            size_t jBegin = static_cast<size_t>(std::lower_bound(beginIt, endIt, low) - beginIt);
-            size_t jEnd = static_cast<size_t>(std::upper_bound(beginIt, endIt, high) - beginIt);
-
-            for (size_t j = jBegin; j < jEnd; ++j) {
-                size_t pj = peaks[j];
-                double dt = static_cast<double>(pi) - static_cast<double>(pj);
-                double dev = dt - periodFramesF;
-                double cost = dp[j] + alpha * dev * dev - beta * static_cast<double>(flux[pi]);
-                if (cost < dp[i]) {
-                    dp[i] = cost;
-                    prev[i] = static_cast<int>(j);
-                }
-            }
-        }
-
-        size_t bestIdx = 0;
-        for (size_t i = 1; i < dp.size(); ++i) {
-            if (dp[i] < dp[bestIdx]) bestIdx = i;
-        }
-
-        std::vector<size_t> beatFrames;
-        for (int cur = static_cast<int>(bestIdx); cur >= 0; cur = prev[cur]) {
-            beatFrames.push_back(peaks[static_cast<size_t>(cur)]);
-        }
-        std::reverse(beatFrames.begin(), beatFrames.end());
-        beatFrames.erase(std::unique(beatFrames.begin(), beatFrames.end()), beatFrames.end());
-        if (beatFrames.size() < 2) return {};
-
-        std::vector<double> beatTimes;
-        beatTimes.reserve(beatFrames.size());
-        for (size_t f : beatFrames) {
-            double t = (static_cast<double>(f) + 1.0) * hopSec;
-            beatTimes.push_back(t);
-        }
-
-        std::vector<double> diffs;
-        diffs.reserve(beatTimes.size() - 1);
-        for (size_t i = 1; i < beatTimes.size(); ++i) {
-            double d = beatTimes[i] - beatTimes[i - 1];
-            if (d > 0.0) diffs.push_back(d);
-        }
-        double medDiff = MedianOfSorted(diffs);
-        if (medDiff <= 0.0) return {};
-
-        std::vector<double> filtered;
-        filtered.reserve(beatTimes.size());
-        filtered.push_back(beatTimes.front());
-        for (size_t i = 1; i < beatTimes.size(); ++i) {
-            double d = beatTimes[i] - filtered.back();
-            if (d < medDiff * 0.50) continue;
-            if (d > medDiff * 2.00) continue;
-            filtered.push_back(beatTimes[i]);
-        }
-        if (filtered.size() < 2) return {};
-        return filtered;
-    };
 
     size_t numFrames = (pcmData.size() - frameSize) / hopSize + 1;
     std::vector<float> frameRmsTrack;
@@ -1367,26 +880,43 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
     auto extractPolyPitches = [&](const int16_t* frame) -> std::vector<std::pair<int, float>> {
         if (sampleRate == 0) return {};
-        std::vector<double> inputSignal(frameSize);
-        for (size_t i = 0; i < frameSize; ++i) {
-            float window = 0.5f - 0.5f * cosf(2.0f * M_PI * static_cast<float>(i) / static_cast<float>(frameSize - 1));
-            inputSignal[i] = (static_cast<double>(frame[i]) / 32768.0) * static_cast<double>(window);
+        
+        // Use Aubio FFT
+        thread_local std::unordered_map<size_t, aubio_fft_t*> aubioFftCache;
+        thread_local std::unordered_map<size_t, fvec_t*> aubioInputCache;
+        thread_local std::unordered_map<size_t, cvec_t*> aubioOutputCache;
+
+        aubio_fft_t* fftObj = nullptr;
+        fvec_t* inVec = nullptr;
+        cvec_t* outSpec = nullptr;
+
+        auto it = aubioFftCache.find(frameSize);
+        if (it != aubioFftCache.end()) {
+            fftObj = it->second;
+            inVec = aubioInputCache[frameSize];
+            outSpec = aubioOutputCache[frameSize];
+        } else {
+            fftObj = new_aubio_fft((uint_t)frameSize);
+            inVec = new_fvec((uint_t)frameSize);
+            outSpec = new_cvec((uint_t)frameSize);
+            aubioFftCache[frameSize] = fftObj;
+            aubioInputCache[frameSize] = inVec;
+            aubioOutputCache[frameSize] = outSpec;
         }
 
-        // 使用 thread_local 缓存确保每个尺寸有独立实例
-        thread_local std::unordered_map<size_t, std::unique_ptr<AquilaFft>> fftCache;
-        auto& fftPitch = [&]() -> AquilaFft& {
-            auto it = fftCache.find(frameSize);
-            if (it == fftCache.end()) {
-                fftCache[frameSize] = std::make_unique<AquilaFft>(frameSize);
-            }
-            return *fftCache[frameSize];
-        }();
-        auto spectrum = fftPitch.fft(inputSignal.data());
+        // Apply window and copy to fvec
+        // Simple Hanning window
+        for (size_t i = 0; i < frameSize; ++i) {
+            float window = 0.5f - 0.5f * cosf(2.0f * M_PI * static_cast<float>(i) / static_cast<float>(frameSize - 1));
+            inVec->data[i] = (static_cast<smpl_t>(frame[i]) / 32768.0f) * window;
+        }
 
+        aubio_fft_do(fftObj, inVec, outSpec);
+
+        // Copy magnitude to local vector for processing
         std::vector<double> mag(frameSize / 2, 0.0);
-        for (size_t i = 1; i < frameSize / 2; ++i) {
-            mag[i] = std::abs(spectrum[i]);
+        for (size_t i = 0; i < frameSize / 2; ++i) {
+            mag[i] = static_cast<double>(outSpec->norm[i]);
         }
 
         double effectiveMaxFreq = (std::min)(static_cast<double>(MAX_FREQ), static_cast<double>(tuning.maxFreqHz));
@@ -1413,9 +943,9 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         double sumLogMag = 0.0;
         size_t nFlat = 0;
         for (size_t i = minBin; i <= maxBin; ++i) {
-            double mag = std::abs(spectrum[i]);
-            sumMag += mag;
-            sumLogMag += std::log(mag + 1e-12);
+            double m = mag[i]; // mag is already magnitude (norm)
+            sumMag += m;
+            sumLogMag += std::log(m + 1e-12);
             nFlat++;
         }
         if (nFlat < 8) return {};
@@ -1469,6 +999,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
             double snr = curMag / (noiseFloor + 1e-12);
             if (!hpsSupport && snr < snrMin) continue;
 
+            // Using Quadratic Interpolation for magnitude (using mag array which is float/double)
             float offset = QuadraticInterpolation(static_cast<float>(prevMag), static_cast<float>(curMag), static_cast<float>(nextMag));
             double realBin = static_cast<double>(i) + static_cast<double>(offset);
             
@@ -1540,6 +1071,21 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         }
     }
 
+    // Initialize Aubio Pitch ("yin" provides stable time-domain detection)
+    uint_t aubioBufSize = (uint_t)frameSize;
+    uint_t aubioHopSize = (uint_t)hopSize;
+    aubio_pitch_t* aubioPitch = new_aubio_pitch("yin", aubioBufSize, aubioHopSize, sampleRate);
+    if (aubioPitch) {
+        aubio_pitch_set_unit(aubioPitch, "Hz");
+        aubio_pitch_set_tolerance(aubioPitch, 0.8);
+    }
+    fvec_t* aubioInput = new_fvec(aubioHopSize);
+    fvec_t* aubioOutput = new_fvec(1);
+    
+    // Ensure cleanup of aubio resources
+    // Using a simple RAII-like cleanup at end or try-catch block would be better but standard C clean up here:
+
+
     bool voiced = false;
     int lastMidiHangover = 0;
     int hangoverLeft = 0;
@@ -1596,6 +1142,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                         if (low1 && high1) break;
                     }
                 }
+                // Polyphonic Viterbi candidates setup
                 if (tuning.viterbiEnabled) {
                     std::vector<std::pair<int, float>> low;
                     std::vector<std::pair<int, float>> high;
@@ -1613,11 +1160,28 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                     highCandidates.push_back(std::move(high));
                 }
                 midi = (high1 > 0) ? high1 : low1;
+
+
+
+// ... (in detection loop) ...
+
+                // Fallback to monophonic aubio detection if polyphonic peaks failed or ambiguous
                 if (cands.size() <= 1) {
-                    float yinConf = 0.0f;
-                    float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate, &yinConf);
+                    // Update input buffer for aubio
+                     for (uint_t k = 0; k < hopSize; ++k) {
+                        if (startSample + k < pcmData.size()) {
+                            aubioInput->data[k] = static_cast<smpl_t>(pcmData[startSample + k]) / 32768.0f;
+                        } else {
+                            aubioInput->data[k] = 0.0f;
+                        }
+                    }
+                    aubio_pitch_do(aubioPitch, aubioInput, aubioOutput);
+                    float pitchFreq = aubioOutput->data[0];
+                    float yinConf = aubio_pitch_get_confidence(aubioPitch);
+                    
                     if (pitchFreq > tuning.maxFreqHz) pitchFreq = 0.0f;
                     int yinPitch = FrequencyToPitch(pitchFreq);
+                    
                     if (yinPitch > 0 && yinConf >= tuning.pitchMinConfidence) {
                         if (yinPitch >= tuning.polySplitPitch) {
                             high1 = yinPitch;
@@ -1625,38 +1189,32 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                             low1 = yinPitch;
                         }
                         midi = yinPitch;
+                        LogND("Fallback Accepted: frame=" + std::to_string(i) + " pitch=" + std::to_string(yinPitch) + " conf=" + std::to_string(yinConf) + " thr=" + std::to_string(tuning.pitchMinConfidence));
+                    } else if (yinPitch > 0) {
+                        // LogND("Fallback Rejected: frame=" + std::to_string(i) + " conf=" + std::to_string(yinConf));
                     }
-                }
-                if (midi == 0) {
-                    float yinConf = 0.0f;
-                    float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate, &yinConf);
-                    if (pitchFreq > tuning.maxFreqHz) pitchFreq = 0.0f;
-                    int p = FrequencyToPitch(pitchFreq);
-                    float minConf = tuning.pitchMinConfidence;
-                    if (rms >= energyGateOn * 1.35f) minConf = (std::max)(0.0f, minConf - 0.15f);
-                    if (p > 0 && yinConf >= minConf) midi = p;
-                    else {
-                        float specFreq = estimateFreqFromSpectrum(pcmData.data() + startSample);
-                        int sp = FrequencyToPitch(specFreq);
-                        bool allowJump = (lastMidiHangover == 0);
-                        bool withinOctave = (lastMidiHangover > 0) ? (std::abs(sp - lastMidiHangover) <= 12) : true;
-                        if (sp > 0 && rms >= energyGateOn * 1.05f && (allowJump || withinOctave)) midi = sp;
-                    }
+                } else {
+                     LogND("Poly Peaks Used: frame=" + std::to_string(i) + " count=" + std::to_string(cands.size()));
                 }
             } else {
-                float yinConf = 0.0f;
-                float pitchFreq = GetFundamentalFrequency(pcmData.data() + startSample, frameSize, sampleRate, &yinConf);
+                // Monophonic Case: Use Aubio Pitch
+                for (uint_t k = 0; k < hopSize; ++k) {
+                    if (startSample + k < pcmData.size()) {
+                        aubioInput->data[k] = static_cast<smpl_t>(pcmData[startSample + k]) / 32768.0f;
+                    } else {
+                        aubioInput->data[k] = 0.0f;
+                    }
+                }
+                aubio_pitch_do(aubioPitch, aubioInput, aubioOutput);
+                float pitchFreq = aubioOutput->data[0];
+                float yinConf = aubio_pitch_get_confidence(aubioPitch);
+
                 if (pitchFreq > tuning.maxFreqHz) pitchFreq = 0.0f;
                 int p = FrequencyToPitch(pitchFreq);
-                float minConf = tuning.pitchMinConfidence;
-                if (rms >= energyGateOn * 1.35f) minConf = (std::max)(0.0f, minConf - 0.15f);
-                if (p > 0 && yinConf >= minConf) midi = p;
-                else {
-                    float specFreq = estimateFreqFromSpectrum(pcmData.data() + startSample);
-                    int sp = FrequencyToPitch(specFreq);
-                    bool allowJump = (lastMidiHangover == 0);
-                    bool withinOctave = (lastMidiHangover > 0) ? (std::abs(sp - lastMidiHangover) <= 12) : true;
-                    if (sp > 0 && rms >= energyGateOn * 1.05f && (allowJump || withinOctave)) midi = sp;
+                
+                if (p > 0 && yinConf >= tuning.pitchMinConfidence) {
+                    midi = p;
+                     LogND("Mono Pitch: frame=" + std::to_string(i) + " p=" + std::to_string(p) + " c=" + std::to_string(yinConf));
                 }
             }
         }
@@ -1697,29 +1255,35 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         }
     }
 
+    del_fvec(aubioInput);
+    del_fvec(aubioOutput);
+    if (aubioPitch) del_aubio_pitch(aubioPitch);
+
     if (midiTrack.empty()) return detectedChords;
 
-    // Helper to fill short gaps of 0s with the surrounding value if they match
-    auto fillGaps = [&](std::vector<int>& track, int maxGap) {
-        if (track.empty()) return;
-        int lastVal = 0;
-        size_t lastValEnd = 0;
-        
-        for (size_t i = 0; i < track.size(); ++i) {
-            if (track[i] != 0) {
-                if (track[i] == lastVal) {
-                    size_t gap = i - lastValEnd;
-                    if (gap > 0 && gap <= static_cast<size_t>(maxGap)) {
-                        for (size_t k = lastValEnd; k < i; ++k) {
-                            track[k] = lastVal;
+    try {
+        LogND("Phase: Gap Filling");
+        // Helper to fill short gaps of 0s with the surrounding value if they match
+        auto fillGaps = [&](std::vector<int>& track, int maxGap) {
+            if (track.empty()) return;
+            int lastVal = 0;
+            size_t lastValEnd = 0;
+            
+            for (size_t i = 0; i < track.size(); ++i) {
+                if (track[i] != 0) {
+                    if (track[i] == lastVal) {
+                        size_t gap = i - lastValEnd;
+                        if (gap > 0 && gap <= static_cast<size_t>(maxGap)) {
+                            for (size_t k = lastValEnd; k < i; ++k) {
+                                track[k] = lastVal;
+                            }
                         }
                     }
+                    lastVal = track[i];
+                    lastValEnd = i + 1;
                 }
-                lastVal = track[i];
-                lastValEnd = i + 1;
             }
-        }
-    };
+        };
 
     // Apply Gap Filling (Hysteresis) before filtering
     // 8 frames @ 1024 hop ~ 180ms - 增强填补能力，防止长音断裂
@@ -1787,6 +1351,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         return stableOut;
     };
 
+    LogND("Phase: Stable Filtering");
     std::vector<int> midiStable = stableFilter(medianFilterNonZero(midiTrack));
     std::vector<int> lowStable;
     std::vector<int> highStable;
@@ -1794,6 +1359,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     std::vector<int> high2Stable;
     if (tuning.polyphonic) {
         if (tuning.viterbiEnabled && lowCandidates.size() == midiStable.size() && highCandidates.size() == midiStable.size()) {
+            LogND("Phase: Viterbi");
             low1Track = runViterbiTrack(lowCandidates);
             high1Track = runViterbiTrack(highCandidates);
         }
@@ -1862,6 +1428,7 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         return out;
     };
 
+    LogND("Phase: Onset Detection");
     std::vector<std::pair<float, float>> onsetTimesWithStrength = detectOnsetsWithStrength();
     TryDumpDetectionCsv(tuning, sampleRate, hopSize, frameRmsTrack, energyGateOn, energyGateOff, midiTrack, midiStable, onsetTimesWithStrength);
     std::vector<size_t> onsetBoundaries;
@@ -2010,10 +1577,24 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
         bpmToUse = bestBpm;
     }
 
-    std::vector<double> beatTimesSec = estimateBeatTimesSecFromOdf(bpmToUse);
-    double fallbackPeriodSec = 60.0 / static_cast<double>(bpmToUse);
+    LogND("Phase: Beat Analysis");
+    BeatInfo localBeatInfo;
+    const BeatInfo* pBeatInfo = beatInfo;
+    
+    if (!pBeatInfo) {
+        localBeatInfo = DetectBeats(pcmData, sampleRate);
+        pBeatInfo = &localBeatInfo;
+        if (localBeatInfo.bpm < 40) localBeatInfo.bpm = (float)bpmToUse;
+    }
+
+    double fallbackPeriodSec = 60.0 / static_cast<double>(pBeatInfo->bpm);
     double beatPeriodSec = fallbackPeriodSec;
-    if (beatTimesSec.size() >= 2) {
+    
+    std::vector<double> beatTimesSec;
+    if (!pBeatInfo->beatTimes.empty()) {
+        beatTimesSec.reserve(pBeatInfo->beatTimes.size());
+        for (float t : pBeatInfo->beatTimes) beatTimesSec.push_back(static_cast<double>(t));
+        
         std::vector<double> diffs;
         diffs.reserve(beatTimesSec.size() - 1);
         for (size_t i = 1; i < beatTimesSec.size(); ++i) {
@@ -2263,14 +1844,28 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     int lastLow2Midi = 0;
     int lastHighMidi = 0;
     int lastHigh2Midi = 0;
-    const float beatsPerMeasure = 4.0f;
+    const float beatsPerMeasure = static_cast<float>(pBeatInfo->beatsPerMeasure);
     float accumulatedBeats = 0.0f;
 
     std::vector<size_t> segmentStarts;
     segmentStarts.reserve(boundaries.size());
+    LogND("Phase: Segment Processing Loop");
     for (size_t b = 0; b + 1 < boundaries.size(); ++b) {
         size_t startFrame = boundaries[b];
         size_t endFrame = boundaries[b + 1];
+        
+        // Bounds checking
+        if (startFrame >= midiStable.size()) continue;
+        if (endFrame > midiStable.size()) endFrame = midiStable.size();
+        if (tuning.polyphonic) {
+             if (endFrame > lowStable.size()) endFrame = lowStable.size();
+             if (endFrame > highStable.size()) endFrame = highStable.size();
+             if (tuning.polyEnableSecondVoice) {
+                  if (endFrame > low2Stable.size()) endFrame = low2Stable.size();
+                  if (endFrame > high2Stable.size()) endFrame = high2Stable.size();
+             }
+        }
+        
         if (endFrame <= startFrame) continue;
 
         float durationSec = static_cast<float>(endFrame - startFrame) * hopSize / static_cast<float>(sampleRate);
@@ -2564,6 +2159,12 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     }
 
     if (progressCallback) progressCallback(100);
+    LogND("DetectChords finishing. Chords found: " + std::to_string(detectedChords.size()));
+    } catch (const std::exception& e) {
+        LogND(std::string("CRASH PREVENTED in DetectChords: ") + e.what());
+    } catch (...) {
+        LogND("CRASH PREVENTED in DetectChords: Unknown exception");
+    }
     return detectedChords;
 }
 

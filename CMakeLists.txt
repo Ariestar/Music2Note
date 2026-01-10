@@ -16,11 +16,14 @@ set(AUBIO_SOURCES
   aubio/src/vecutils.c
   aubio/src/temporal/filter.c
   aubio/src/temporal/biquad.c
+  aubio/src/temporal/c_weighting.c
+  aubio/src/temporal/a_weighting.c
   aubio/src/spectral/fft.c
   aubio/src/spectral/phasevoc.c
   aubio/src/spectral/specdesc.c
   aubio/src/spectral/ooura_fft8g.c
   aubio/src/spectral/statistics.c
+  aubio/src/spectral/awhitening.c
   aubio/src/onset/onset.c
   aubio/src/onset/peakpicker.c
   aubio/src/tempo/tempo.c
@@ -28,6 +31,14 @@ set(AUBIO_SOURCES
   aubio/src/utils/log.c
   aubio/src/utils/hist.c
   aubio/src/utils/scale.c
+  aubio/src/pitch/pitch.c
+  aubio/src/pitch/pitchyin.c
+  aubio/src/pitch/pitchyinfft.c
+  aubio/src/pitch/pitchyinfast.c
+  aubio/src/pitch/pitchmcomb.c
+  aubio/src/pitch/pitchfcomb.c
+  aubio/src/pitch/pitchschmitt.c
+  aubio/src/pitch/pitchspecacf.c
 )
 
 add_library(aubio STATIC ${AUBIO_SOURCES})
@@ -49,7 +60,6 @@ add_executable(WindowsMusicToNote WIN32
   NoteDetector.cpp
   SheetRenderer.cpp
   MidiPlayer.cpp
-  AquilaFft.cpp
   app.rc  # 资源文件（包含 manifest）
 )
 
@@ -86,7 +96,6 @@ target_link_libraries(WindowsMusicToNote PRIVATE
 add_executable(NoteDetectorTests
   NoteDetectorTests.cpp
   NoteDetector.cpp
-  AquilaFft.cpp
 )
 
 target_include_directories(NoteDetectorTests PRIVATE
