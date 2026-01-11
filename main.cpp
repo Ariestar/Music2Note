@@ -2,19 +2,16 @@
 #include "SheetRenderer.h"
 #include <windows.h>
 
-// 应用程序入口点
+// 程序主入口
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine, int nCmdShow) {
 #pragma warning(disable: 4996)
 
-    // 初始化 GDI+（用于抗锯齿绘制）
-    SheetRenderer::InitGdiPlus();
+    SheetRenderer::InitGdiPlus();    // 初始化图形库
 
-    // 创建主窗口并运行
-    MainWindow mainWindow(hInstance);
-    int result = mainWindow.Run();
+    MainWindow mainWindow(hInstance);// 创建主窗口
+    int result = mainWindow.Run();   // 运行窗口程序
 
-    // 清理 GDI+
-    SheetRenderer::ShutdownGdiPlus();
+    SheetRenderer::ShutdownGdiPlus(); // 清理资源
 
     return result;
 }

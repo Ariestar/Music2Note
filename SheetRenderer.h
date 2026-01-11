@@ -12,7 +12,7 @@ struct BeatInfo;
 
 class SheetRenderer {
 public:
-    // 绘制乐谱（按页绘制，支持缩放，支持调号）
+    // 绘制乐谱
     static void Draw(HDC hdc, const RECT& rect, const std::vector<Chords>& chords,
         const std::vector<NoteGroup>& noteGroups, int currentPage = 0, float scale = 1.0f,
         int keyFifths = 0, int timeSigNumerator = 4, int timeSigDenominator = 4);
@@ -20,13 +20,13 @@ public:
     // 计算总页数
     static int CalculateTotalPages(const RECT& rect, const std::vector<Chords>& chords, float scale = 1.0f);
 
-    // 归一化音高到合理显示范围（避免超出五线谱太多）
+    // 音高范围规范化
     static std::vector<Chords> NormalizePitchRange(const std::vector<Chords>& chords);
 
-    // 量化时值（将音符时值对齐到标准网格，如 1/4, 1/8, 1/16）
+    // 时值量化
     static void QuantizeDurations(std::vector<Chords>& chords, const BeatInfo* beatInfo = nullptr);
 
-    // GDI+ 初始化/清理
+    // 初始化和清理图形库
     static void InitGdiPlus();
     static void ShutdownGdiPlus();
 

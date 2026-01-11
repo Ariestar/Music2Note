@@ -1,3 +1,0 @@
-适用于 .NET Framework MSBuild 版本 18.0.5+e22287bf1
-MSBUILD : error MSB1009: 项目文件不存在。
-开关:NoteDetectorTests.vcxproj

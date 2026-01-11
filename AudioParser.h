@@ -6,45 +6,45 @@
 #include <iostream>
 #include <windows.h>
 
-// 音频格式枚举
+// 音频格式
 enum class AudioFormat {
     Unknown,
     WAV,
     MP3,
-    FLAC,  // 预留
-    OGG    // 预留
+    FLAC,
+    OGG
 };
 
-// 统一的音频信息结构
+// 音频信息
 struct AudioInfo {
-    uint32_t sampleRate = 0;    // 采样率
-    uint16_t channels = 0;      // 声道数
-    uint16_t bitsPerSample = 0; // 位深
-    float duration = 0.0f;      // 时长（秒）
-    AudioFormat format = AudioFormat::Unknown; // 源文件格式
+    uint32_t sampleRate = 0;
+    uint16_t channels = 0;
+    uint16_t bitsPerSample = 0;
+    float duration = 0.0f;
+    AudioFormat format = AudioFormat::Unknown;
 };
 
 #pragma pack(push, 1)
 struct WavHeader {
-    uint32_t chunkId;       // "RIFF"
-    uint32_t chunkSize;     // File size - 8
-    uint32_t format;        // "WAVE"
-    uint32_t subchunk1Id;   // "fmt "
-    uint32_t subchunk1Size; // For PCM this is 16
-    uint16_t audioFormat;   // 1 = PCM, 3 = IEEE float
+    uint32_t chunkId;
+    uint32_t chunkSize;
+    uint32_t format;
+    uint32_t subchunk1Id;
+    uint32_t subchunk1Size;
+    uint16_t audioFormat;
     uint16_t numChannels;
     uint32_t sampleRate;
     uint32_t byteRate;
     uint16_t blockAlign;
     uint16_t bitsPerSample;
-    uint32_t subchunk2Id;   // "data"
-    uint32_t subchunk2Size; // Data size in bytes
+    uint32_t subchunk2Id;
+    uint32_t subchunk2Size;
 };
 #pragma pack(pop)
 
 class AudioParser {
 public:
-    // 统一加载接口 - 自动检测格式
+    // 加载音频文件
     static bool LoadAudio(const std::wstring& filePath,
         std::vector<int16_t>& pcmData,
         AudioInfo& info);

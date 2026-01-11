@@ -8,10 +8,10 @@
 
 ULONG_PTR SheetRenderer::gdiplusToken = 0;
 
-// 行高常量（Dorico 风格：紧凑但清晰）
-static const int STAFF_HEIGHT = 64;       // 五线谱本身高度 (4 * lineSpacing)
-static const int LINE_MARGIN_TOP = 6;     // 每行上方间距
-static const int LINE_MARGIN_BOTTOM = 6;  // 每行下方间距
+// 乐谱行高常数
+static const int STAFF_HEIGHT = 64;
+static const int LINE_MARGIN_TOP = 6;
+static const int LINE_MARGIN_BOTTOM = 6;
 
 void SheetRenderer::InitGdiPlus() {
     Gdiplus::GdiplusStartupInput gdiplusStartupInput;
@@ -25,7 +25,7 @@ void SheetRenderer::ShutdownGdiPlus() {
     }
 }
 
-// 归一化音高到合理显示范围（整体移动八度使音符更靠近谱表中心）
+// 音高范围规范化
 std::vector<Chords> SheetRenderer::NormalizePitchRange(const std::vector<Chords>& chords) {
     if (chords.empty()) return chords;
 
@@ -39,14 +39,11 @@ std::vector<Chords> SheetRenderer::NormalizePitchRange(const std::vector<Chords>
     }
     if (count == 0) return chords;
 
-    // 计算整体平均音高的偏移量
-    const int TARGET_CENTER = 60; // 中央C (MIDI 60)
+    const int TARGET_CENTER = 60;
     int avgPitch = static_cast<int>(totalPitch / count);
     
-    // 只进行完整的八度偏移
     int octaveShift = ((TARGET_CENTER - avgPitch + 6) / 12) * 12;
 
-    // 如果偏移量绝对值超过半个八度才进行调整
     if (std::abs(octaveShift) < 12) return chords;
 
     std::vector<Chords> normalized = chords;
@@ -58,7 +55,7 @@ std::vector<Chords> SheetRenderer::NormalizePitchRange(const std::vector<Chords>
     return normalized;
 }
 
-// 计算每行的音符索引范围
+// 计算行范围
 std::vector<std::pair<size_t, size_t>> SheetRenderer::CalculateLineRanges(
     const RECT& rect, const std::vector<Chords>& chords) {
     
@@ -94,7 +91,7 @@ std::vector<std::pair<size_t, size_t>> SheetRenderer::CalculateLineRanges(
     return lineRanges;
 }
 
-// 计算指定范围内音符的最高/最低音
+// 获取音高范围
 std::pair<int, int> SheetRenderer::GetPitchRange(const std::vector<Chords>& chords, 
     size_t start, size_t end) {
     
@@ -108,13 +105,10 @@ std::pair<int, int> SheetRenderer::GetPitchRange(const std::vector<Chords>& chor
     return {minPitch, maxPitch};
 }
 
-// 根据音高范围计算行高（大谱表模式：考虑加线需求）
+// 计算行高
 int SheetRenderer::CalculateLineHeight(int minPitch, int maxPitch, const StaffConfig& config) {
-    // 基础高度：高音谱表(4格) + 间距(48) + 低音谱表(4格)
     const int GRAND_STAFF_HEIGHT = STAFF_HEIGHT + config.grandStaffGap + STAFF_HEIGHT;
     
-    // 计算加线所需的额外高度
-    // 高音谱表上方加线 (F5=77 以上)
     int topLedger = 0;
     if (maxPitch > 77) {
         int posDiff = PitchToStaffPosition(maxPitch) - PitchToStaffPosition(77);

@@ -6,24 +6,23 @@
 #include <functional>
 #include "MusicData.h"
 
-// FFT 复数类型定义
-typedef std::complex<double> Complex;
+typedef std::complex<double> Complex;  // FFT复数
 
 // 节拍信息
 struct BeatInfo {
-    std::vector<float> beatTimes;      // 节拍时间点（秒）
-    std::vector<float> downbeatTimes;  // 小节强拍时间点
-    int beatsPerMeasure = 4;           // 每小节拍数 (分子)
-    int beatUnit = 4;                  // 拍号单位 (分母)
-    float bpm = 120.0f;                // 检测到的 BPM
-    float confidence = 0.0f;           // 置信度
+    std::vector<float> beatTimes;
+    std::vector<float> downbeatTimes;
+    int beatsPerMeasure = 4;
+    int beatUnit = 4;
+    float bpm = 120.0f;
+    float confidence = 0.0f;
 };
 
 // 调号信息
 struct KeySignature {
-    int fifths = 0;         // -7 到 +7，负数表示降号数量，正数表示升号数量
-    bool isMinor = false;   // true=小调，false=大调
-    std::wstring name;      // 调名，如 "C Major", "A Minor"
+    int fifths = 0;
+    bool isMinor = false;
+    std::wstring name;
 };
 
 enum class DetectionPreset { Stable, PolyphonicStable };

@@ -21,54 +21,47 @@ static void LogDebug(const std::string& msg) {
     if(ofs) ofs << out;
 }
 
-// stb_image_write 用于 PNG/JPEG 导出
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "third_party/stb_image_write.h"
 
 #pragma comment(lib, "comctl32.lib")
 
-// 全局静态变量：窗口类的指针
 static MainWindow* g_window = nullptr;
 
-// 静态函数：窗口过程，处理所有窗口消息
+// 窗口消息处理回调函数
 LRESULT CALLBACK MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_AUDIO_PARSED) {
         std::ofstream ofs("debug_log.txt", std::ios::app);
         ofs << "WndProc received WM_AUDIO_PARSED" << std::endl;
     }
-    // 确保在任何地方都能获取到主窗口实例
     if (!g_window) {
         if (msg == WM_NCCREATE) {
             CREATESTRUCT* pCreate = reinterpret_cast<CREATESTRUCT*>(lParam);
             g_window = reinterpret_cast<MainWindow*>(pCreate->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(g_window));
-            return TRUE; // 继续创建窗口
+            return TRUE;
         }
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
-    // 当窗口实例已经创建后，直接分发消息
     return g_window->HandleMessage(hwnd, msg, wParam, lParam);
 }
 
-// 构造函数：注册窗口类并创建窗口
+// 构造函数：初始化窗口
 MainWindow::MainWindow(HINSTANCE hInstance) : hInst(hInstance) {
-    // 初始化 Common Controls（启用现代视觉样式）
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES };
     InitCommonControlsEx(&icc);
 
     const wchar_t CLASS_NAME[] = L"MusicToSheetClass";
 
-    // 1. 初始化窗口类结构
     WNDCLASSW wc = { 0 };
-    wc.lpfnWndProc = MainWindow::WndProc;    // 窗口过程回调函数
-    wc.hInstance = hInstance;                // 应用实例
-    wc.lpszClassName = CLASS_NAME;           // 窗口类名
-    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1); // 背景色
-    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);     // 光标样式
-    wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);   // 应用图标
+    wc.lpfnWndProc = MainWindow::WndProc;
+    wc.hInstance = hInstance;
+    wc.lpszClassName = CLASS_NAME;
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
 
-    // 注册窗口类
     ATOM clsAtom = RegisterClassW(&wc);
     if (clsAtom == 0) {
         DWORD err = GetLastError();
@@ -78,20 +71,18 @@ MainWindow::MainWindow(HINSTANCE hInstance) : hInst(hInstance) {
         return;
     }
 
-    // 2. 创建无边框窗口（自定义标题栏，支持调整大小和最大化）
     hwnd = CreateWindowExW(
-        WS_EX_APPWINDOW,            // 任务栏显示图标
-        CLASS_NAME,                 // 窗口类名
-        L"音频转乐谱工具",           // 窗口标题（任务栏显示）
-        WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN | WS_THICKFRAME, // 支持调整大小
-        100, 100,                   // 窗口位置
-        WINDOW_WIDTH, WINDOW_HEIGHT,// 窗口尺寸
-        NULL, NULL,                 // 父窗口/菜单句柄
-        hInstance,                  // 应用实例
-        this                        // 传递MainWindow实例给WndProc
+        WS_EX_APPWINDOW,
+        CLASS_NAME,
+        L"音频转乐谱工具",
+        WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN | WS_THICKFRAME,
+        100, 100,
+        WINDOW_WIDTH, WINDOW_HEIGHT,
+        NULL, NULL,
+        hInstance,
+        this
     );
 
-    // 创建窗口失败
     if (!hwnd) {
         DWORD err = GetLastError();
         wchar_t errMsg[256];
@@ -100,23 +91,20 @@ MainWindow::MainWindow(HINSTANCE hInstance) : hInst(hInstance) {
     }
 }
 
-// 主循环：运行窗口并处理消息
+// 程序主循环
 int MainWindow::Run() {
-    // 确保窗口句柄有效
     if (!hwnd) {
         MessageBoxW(NULL, L"窗口尚未初始化，无法运行应用程序", L"错误", MB_ICONERROR | MB_OK);
         return -1;
     }
 
-    // 窗口淡入动画（200ms）
     AnimateWindow(hwnd, 200, AW_BLEND | AW_ACTIVATE);
     UpdateWindow(hwnd);
 
-    // 消息循环
     MSG msg = { 0 };
     while (GetMessageW(&msg, NULL, 0, 0)) {
-        TranslateMessage(&msg);  // 翻译消息
-        DispatchMessageW(&msg);  // 分发消息
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
     }
 
     return static_cast<int>(msg.wParam);
@@ -152,18 +140,14 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return 0;
     }
 
-    // 自定义消息：更新进度显示
     case WM_PROGRESS: {
         parseProgress = static_cast<int>(wParam);
-        // 刷新状态栏和乐谱区域
         InvalidateRect(GetDlgItem(hwnd, ID_STATUSBAR), NULL, FALSE);
         InvalidateRect(GetDlgItem(hwnd, ID_SHEET_AREA), NULL, FALSE);
         return 0;
     }
 
-    // 创建窗口时的初始化
     case WM_CREATE: {
-        // 创建现代字体
         hFont = CreateFontW(
             -14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -171,7 +155,6 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             L"Segoe UI"
         );
 
-        // 创建图标字体
         hIconFont = CreateFontW(
             -12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -179,83 +162,71 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             L"Segoe MDL2 Assets"
         );
 
-        int yOffset = TITLEBAR_HEIGHT + 10;  // 标题栏下方偏移
+        int yOffset = TITLEBAR_HEIGHT + 10;
 
-        // 标题栏按钮 - 最小化
+        // 标题栏按钮
         CreateWindowExW(0, L"BUTTON", L"─",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             WINDOW_WIDTH - 138, 0, 46, TITLEBAR_HEIGHT,
             hwnd, (HMENU)ID_BTN_MINIMIZE, hInst, NULL);
 
-        // 标题栏按钮 - 最大化
         CreateWindowExW(0, L"BUTTON", L"□",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             WINDOW_WIDTH - 92, 0, 46, TITLEBAR_HEIGHT,
             hwnd, (HMENU)ID_BTN_MAXIMIZE, hInst, NULL);
 
-        // 标题栏按钮 - 关闭
         CreateWindowExW(0, L"BUTTON", L"✕",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             WINDOW_WIDTH - 46, 0, 46, TITLEBAR_HEIGHT,
             hwnd, (HMENU)ID_BTN_CLOSE, hInst, NULL);
 
-        // 1. 选择音频文件按钮
         CreateWindowExW(0, L"BUTTON", L"🎵 选择音频",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             CONTENT_PADDING, yOffset, 140, 36,
             hwnd, (HMENU)ID_BTN_SELECT_AUDIO, hInst, NULL);
 
-        // 2. 保存乐谱图片按钮
         CreateWindowExW(0, L"BUTTON", L"💾 保存乐谱",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
             CONTENT_PADDING + 155, yOffset, 140, 36,
             hwnd, (HMENU)ID_BTN_SAVE, hInst, NULL);
 
-        // 2.5. 播放/停止按钮
         CreateWindowExW(0, L"BUTTON", L"▶ 播放",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
             CONTENT_PADDING + 310, yOffset, 100, 36,
             hwnd, (HMENU)ID_BTN_PLAY, hInst, NULL);
 
-        // 2.6. 检测预设下拉框
         HWND hPresetCombo = CreateWindowExW(0, L"COMBOBOX", L"",
             WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
             CONTENT_PADDING + 420, yOffset + 4, 140, 200,
             hwnd, (HMENU)ID_PRESET_COMBO, hInst, NULL);
         SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"单音-稳定");
         SendMessageW(hPresetCombo, CB_ADDSTRING, 0, (LPARAM)L"复音-稳定");
-        // 限制 selectedPreset 到有效范围 [0, 1]
         int validPreset = std::min(std::max(selectedPreset, 0), 1);
         SendMessageW(hPresetCombo, CB_SETCURSEL, validPreset, 0);
         SendMessageW(hPresetCombo, WM_SETFONT, (WPARAM)hFont, TRUE);
 
-        // 3. 翻页控件（右侧）
-        // 上一页按钮
+        // 翻页控件
         CreateWindowExW(0, L"BUTTON", L"◀",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
             CONTENT_PADDING + 580, yOffset + 4, 32, 28,
             hwnd, (HMENU)ID_BTN_PREV_PAGE, hInst, NULL);
         
-        // 页码标签
         CreateWindowExW(0, L"STATIC", L"1 / 1",
             WS_CHILD | WS_VISIBLE | SS_CENTER,
             CONTENT_PADDING + 616, yOffset + 8, 60, 20,
             hwnd, (HMENU)ID_PAGE_LABEL, hInst, NULL);
         
-        // 下一页按钮
         CreateWindowExW(0, L"BUTTON", L"▶",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_DISABLED,
             CONTENT_PADDING + 680, yOffset + 4, 32, 28,
             hwnd, (HMENU)ID_BTN_NEXT_PAGE, hInst, NULL);
 
-        // 4. 缩放控件
-        // 缩放标签
+        // 缩放控件
         CreateWindowExW(0, L"STATIC", L"🔍 100%",
             WS_CHILD | WS_VISIBLE | SS_CENTER,
             CONTENT_PADDING + 740, yOffset + 6, 70, 24,
             hwnd, (HMENU)ID_ZOOM_LABEL, hInst, NULL);
 
-        // 缩放滑块 (50% - 200%)
         HWND hSlider = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
             WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS,
             CONTENT_PADDING + 810, yOffset + 8, 150, 20,
@@ -264,22 +235,22 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         SendMessageW(hSlider, TBM_SETPOS, TRUE, 100);
         SendMessageW(hSlider, TBM_SETPAGESIZE, 0, 10);
 
-        // 5. 乐谱区域
+        // 乐谱显示区域
         CreateWindowExW(0, L"STATIC", L"",
             WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
             CONTENT_PADDING, yOffset + 50, SHEET_WIDTH, SHEET_HEIGHT,
             hwnd, (HMENU)ID_SHEET_AREA, hInst, NULL);
 
-        // 4. 状态栏区域
+        // 状态栏
         CreateWindowExW(0, L"STATIC", L"",
             WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
             CONTENT_PADDING, yOffset + 50 + SHEET_HEIGHT + 10, SHEET_WIDTH, 28,
             hwnd, (HMENU)ID_STATUSBAR, hInst, NULL);
 
-        // 5. 启用拖拽文件支持
+        // 启用文件拖拽
         DragAcceptFiles(hwnd, TRUE);
 
-        // 6. 设置窗口圆角区域
+        // 设置窗口圆角
         RECT rc;
         GetClientRect(hwnd, &rc);
         HRGN hRgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, 12, 12);
@@ -288,7 +259,6 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return 0;
     }
 
-    // 拖拽文件消息
     case WM_DROPFILES: {
         OnDropFiles(reinterpret_cast<HDROP>(wParam));
         return 0;
@@ -899,48 +869,46 @@ std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
     AudioInfo info;
     std::vector<int16_t> pcmData;
 
-    // 1. 解析音频文件（自动检测格式）
+    // 解析音频文件
     if (!AudioParser::LoadAudio(filePath, pcmData, info)) {
         PostMessageW(hwnd, WM_SHOW_ERROR, 0,
             (LPARAM)L"无法读取音频文件\n支持格式: WAV / MP3 / FLAC / OGG");
         return {};
     }
 
-    // 2. 保存音频格式信息
+    // 保存音频信息
     static const wchar_t* FORMAT_NAMES[] = { L"Unknown", L"WAV", L"MP3", L"FLAC", L"OGG" };
     audioFormat = FORMAT_NAMES[static_cast<int>(info.format)];
     audioDuration = info.duration;
 
-    // 3. 检测 BPM 和节拍信息
+    // 检测拍号和速度
     BeatInfo beatInfo = NoteDetector::DetectBeats(pcmData, info.sampleRate);
     NoteDetector::DetectTimeSignature(beatInfo, pcmData, info.sampleRate);
     NoteDetector::DetectDownbeats(beatInfo, pcmData, info.sampleRate);
 
     detectedBPM = static_cast<int>(beatInfo.bpm);
-    if (detectedBPM < 40) detectedBPM = NoteDetector::DetectBPM(pcmData, info.sampleRate); // Fallback
+    if (detectedBPM < 40) detectedBPM = NoteDetector::DetectBPM(pcmData, info.sampleRate);
 
-    // 4. 检测和弦 - 使用用户选择的预设
-    // Note: Only two presets remain after simplification (Stable, PolyphonicStable)
+    // 检测和弦
     DetectionPreset preset = DetectionPreset::Stable;
     switch (selectedPreset) {
-        case 0: preset = DetectionPreset::Stable; break;          // 单音-稳定
-        case 1: preset = DetectionPreset::PolyphonicStable; break;  // 复音-稳定
+        case 0: preset = DetectionPreset::Stable; break;
+        case 1: preset = DetectionPreset::PolyphonicStable; break;
         default: preset = DetectionPreset::Stable; break;
     }
     auto detectedChords = NoteDetector::DetectChords(pcmData, info.sampleRate, detectedBPM, [this](int progress) {
         PostMessageW(hwnd, WM_PROGRESS, progress, 0);
     }, preset, &beatInfo);
 
-    // 5. 归一化音高范围（整体移动八度使音符更靠近中心）
+    // 音高规范化
     detectedChords = SheetRenderer::NormalizePitchRange(detectedChords);
 
     detectedTimeSigNumerator = beatInfo.beatsPerMeasure;
     detectedTimeSigDenominator = beatInfo.beatUnit;
     
-    // 使用 BeatInfo 进行精确量化和小节划分
     SheetRenderer::QuantizeDurations(detectedChords, &beatInfo);
 
-    // 5. 检测调号
+    // 检测调号
     KeySignature key = NoteDetector::DetectKey(detectedChords);
     detectedKeyName = key.name;
     detectedKeyFifths = key.fifths;
@@ -948,7 +916,7 @@ std::vector<Chords> MainWindow::ParseAudio(const std::wstring& filePath) {
     return detectedChords;
 }
 
-// 检测音符组的函数：将连续的短音符分组用于符杠连接
+// 检测音符分组
 void MainWindow::DetectNoteGroups() {
     noteGroups.clear();
     if (chords.empty()) {
@@ -957,9 +925,9 @@ void MainWindow::DetectNoteGroups() {
     }
 
     // 分组规则：
-    // 1. 连续的短音符（duration <= 0.5，即八分音符或更短）
-    // 2. 在同一小节内
-    // 3. 最多 4 个音符一组（一拍）
+    // - 连续短音符（八分音符或更短）
+    // - 同一小节内
+    // - 最多4个音符一组
     
     NoteGroup currentGroup;
     int lastMeasure = -1;
@@ -967,9 +935,8 @@ void MainWindow::DetectNoteGroups() {
     for (size_t i = 0; i < chords.size(); ++i) {
         const Chords& chord = chords[i];
         
-        // 跳过空和弦（休止符）
+        // 跳过空和弦
         if (chord.notes.empty()) {
-            // 保存当前组
             if (currentGroup.chordIndices.size() >= 2) {
                 noteGroups.push_back(currentGroup);
             }

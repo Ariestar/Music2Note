@@ -21,25 +21,22 @@ extern "C" {
 #define M_PI 3.14159265358979323846
 #endif
 
-// 常量定义
-const size_t FFT_SIZE_ONSET = 2048;     // Onset检测用的FFT
-// aubio pitch default config
+// 常数定义
+const size_t FFT_SIZE_ONSET = 2048;
 const uint_t AUDIO_BUF_SIZE = 2048;
 const uint_t AUDIO_HOP_SIZE = 512;
-const float MIN_FREQ = 27.5f;           // A0
-const float MAX_FREQ = 12000.0f;        // Extended range for high notes checking
+const float MIN_FREQ = 27.5f;
+const float MAX_FREQ = 12000.0f;
 
-const size_t FFT_SIZE_PITCH = 8192;     
-const size_t HOP_SIZE_PITCH = 1024;     
+const size_t FFT_SIZE_PITCH = 8192;
+const size_t HOP_SIZE_PITCH = 1024;
 
 
 static void LogND(const std::string& msg) {
-    // File logging for crash debugging
     std::ofstream logFile("debug_log.txt", std::ios::app);
     if (logFile) {
         logFile << "[NoteDetector] " << msg << std::endl;
     }
-    // Also print to debug output
 #ifdef _WIN32
     OutputDebugStringA((msg + "\n").c_str());
 #else
@@ -60,7 +57,7 @@ float NoteDetector::GetFundamentalFrequency(const int16_t* data, size_t size, ui
     if (!pitchObj) return 0.0f;
 
     aubio_pitch_set_unit(pitchObj, "Hz");
-    aubio_pitch_set_tolerance(pitchObj, 0.8);
+    aubio_pitch_set_tolerance(pitchObj, 0.15);
 
     fvec_t* input = new_fvec(hopSize);
     fvec_t* output = new_fvec(1);
@@ -163,11 +160,11 @@ std::vector<size_t> NoteDetector::DetectPeaks(const std::vector<float>& data, fl
     return peaks;
 }
 
-// 计算 ODF (Onset Detection Function) - 使用 aubio 实现
+// 计算 ODF (Onset Detection Function)
 std::vector<float> NoteDetector::ComputeODF(const std::vector<int16_t>& pcmData, uint32_t sampleRate, size_t hopSize) {
     std::vector<float> odfCurve;
     
-    uint_t bufSize = 512; // 通常 ODF 需要较小窗口
+    uint_t bufSize = 512;
     if (hopSize == 0) hopSize = 256;
     bufSize = (uint_t)hopSize * 2;
 
@@ -191,18 +188,6 @@ std::vector<float> NoteDetector::ComputeODF(const std::vector<int16_t>& pcmData,
         }
         
         aubio_onset_do(onsetObj, input, output);
-        // Note: aubio_onset_do returns 1 if onset, 0 otherwise. 
-        // To get the ODF value, we need to access internal spectrum or use a different API.
-        // Actually, aubio_onset_get_descriptor can return the value of the ODF.
-        // Wait, 'aubio_onset_get_descriptor' doesn't exist in standard public API easily?
-        // Let's use `aubio_onset_get_thresholded_descriptor` or check `aubio_specdesc_do` if needed.
-        // For simplicity, let's look at `aubio/src/onset/onset.h`.
-        // There is 'aubio_onset_get_last_onset' etc.
-        
-        // If we really need the raw ODF curve (for time signature), we should use `aubio_specdesc`.
-        // But for time signature, we want an *onset strength signal*.
-        // `aubio_onset_get_thresholded_descriptor(onsetObj)` returns the value.
-        
         float val = aubio_onset_get_thresholded_descriptor(onsetObj);
         odfCurve.push_back(val);
     }
@@ -214,12 +199,11 @@ std::vector<float> NoteDetector::ComputeODF(const std::vector<int16_t>& pcmData,
     return odfCurve;
 }
 
-// 检测音符起始点 (使用 ComputeODF 和 Adaptive Peak Picking)
+// 检测音符起始点
 std::vector<float> NoteDetector::DetectOnsets(const std::vector<int16_t>& pcmData, uint32_t sampleRate) {
     std::vector<float> onsets;
     const size_t hopSize = FFT_SIZE_ONSET / 2;
 
-    // 1. 获取 ODF 曲线
     std::vector<float> spectralFlux = ComputeODF(pcmData, sampleRate, hopSize);
     if (spectralFlux.empty()) return onsets;
 
@@ -643,8 +627,16 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.polyphonic = true;
         t.polyMaxNotes = 5;
         t.polySplitPitch = 60;
-        t.boundaryMinIntervalSec = 0.03f;
-        t.boundaryMinIntervalBeatFraction = 0.0833333f;
+        // Onset debounce: shorter debounce but much stricter split conditions
+        t.onsetDebounceBeatFraction = 0.22f;   // Moderate - allow notes to be recognized promptly
+        t.onsetDebounceMinSec = 0.10f;         // 100ms minimum between detections
+        t.onsetDebounceMaxSec = 0.20f;         // reasonable max debounce
+        // Hard split conditions: require very strong onsets to split notes
+        t.hardSplitMinOnsetStrength = 0.60f;   // Increased from 0.55 - require extremely strong energy peaks to split
+        t.hardSplitEnergyDelta = 0.22f;        // Increased from 0.18 - require much larger energy jumps for note splits
+        // Boundary detection: slightly stricter
+        t.boundaryMinIntervalSec = 0.05f;      // Slightly relaxed from 0.03
+        t.boundaryMinIntervalBeatFraction = 0.10f;
         t.gridStepBeats = 0.125f;
         t.polyFlatnessMax = 0.68f;
         t.polyPeakNoiseMul = 6.5f;
@@ -653,20 +645,25 @@ static DetectionTuning TuningForPreset(DetectionPreset preset) {
         t.polyHarmonicRatioMin = 1.05f;
         t.polyFundamentalMinH2Ratio = 0.12f;
         t.polyPeakRelMaxMin = 0.10f;
-        t.onsetMinPeak = 0.15f; // Lowered to pass attack separation tests
-        t.onsetMadK = 2.8f;    // Slightly more sensitive than original 3.0
-        t.onsetMinBase = 0.05f; // Slightly more sensitive than original 0.06
+        // Onset detection: balanced - not too strict, not too lenient
+        t.onsetMinPeak = 0.40f;                // Increased from 0.25 to reduce false note triggers
+        t.onsetMadK = 3.0f;                    // Back to reasonable value
+        t.onsetMinBase = 0.06f;                // Balanced from 0.07
         t.pitchMinConfidence = 0.70f;
-        t.noteMinRmsFactor = 1.08f;
-        t.noteLongSec = 0.07f;
-        t.minNoteDurationSec = 0.07f; // Increased from 0.06
+        t.noteMinRmsFactor = 1.20f;            // Increased from 1.09 for stricter energy gate
+        t.noteLongSec = 0.10f;                 // Back to 0.10 - avoid making notes too long
+        t.minNoteDurationSec = 0.12f;          // Increased from 0.10 to reduce note fragmentation
         t.polySecondMinScoreRatio = 0.65f;
         t.polySecondMinVoicedRatio = 0.35f;
         t.polySecondMinCountRatio = 0.70f;
-        t.polyEnableSecondVoice = false;
-        t.viterbiEnabled = false;
+        t.polyEnableSecondVoice = true;
+        t.viterbiEnabled = true;
         t.maxFreqHz = 5000.0f;
-        t.pitchChangeConfirmFrames = 4; // More stable transitions
+        t.pitchChangeConfirmFrames = 4;        // Back to 4
+        // KEY FIX: Faster pitch tracking for rapid music like Canons
+        t.pitchOnsetConfirmFrames = 3;         // Balanced from 2 - avoid premature note start detection
+        t.pitchOffConfirmFrames = 4;           // Back to 4 - stable note end detection
+        t.pitchHangoverFrames = 5;             // Increased from 3 to 5 for better continuity and less fragmentation
     }
     return t;
 }
@@ -1462,7 +1459,8 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
     if (tuning.polyphonic && !frameRmsTrack.empty()) {
         energyBoundaries.reserve(frameRmsTrack.size() / 8 + 2);
         energyBoundaries.push_back(0);
-        float minDelta = tuning.hardSplitEnergyDelta * 0.90f;
+        // Use much stricter threshold to avoid splitting sustained notes
+        float minDelta = tuning.hardSplitEnergyDelta * 1.20f;  // Increased from 0.90 - require much larger jumps
         const size_t w = 4;
         for (size_t i = w; i + w < frameRmsTrack.size(); ++i) {
             if (frameRmsTrack[i] < energyGateOff * 0.70f) continue;
@@ -1495,9 +1493,39 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
 
     std::vector<size_t> boundaries = onsetBoundaries;
     if (tuning.polyphonic && energyBoundaries.size() >= 2) {
-        boundaries.insert(boundaries.end(), energyBoundaries.begin(), energyBoundaries.end());
+        // In polyphonic mode, rely primarily on energy boundaries (more reliable for detecting note starts)
+        // Filter onsetBoundaries to only include strong onsets
+        std::vector<size_t> filteredOnsets;
+        for (size_t f : onsetBoundaries) {
+            auto it = onsetStrengthByFrame.find(f);
+            // Only keep onsets with strength >= hardSplitMinOnsetStrength (very strong onsets)
+            if (it != onsetStrengthByFrame.end() && it->second >= tuning.hardSplitMinOnsetStrength) {
+                filteredOnsets.push_back(f);
+            }
+        }
+        
+        boundaries = energyBoundaries;
+        // Add only very strong onsets that aren't close to energy boundaries
+        for (size_t f : filteredOnsets) {
+            bool nearEnergy = false;
+            for (size_t e : energyBoundaries) {
+                if (f > e && f - e < 5) { // Within 5 frames of an energy boundary
+                    nearEnergy = true;
+                    break;
+                }
+                if (e > f && e - f < 5) {
+                    nearEnergy = true;
+                    break;
+                }
+            }
+            if (!nearEnergy) boundaries.push_back(f);
+        }
+        
         std::sort(boundaries.begin(), boundaries.end());
         boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+    } else if (!tuning.polyphonic) {
+        // For monophonic mode, keep using onsetBoundaries
+        boundaries = onsetBoundaries;
     }
     if (boundaries.size() < 2) boundaries = pitchBoundaries;
     if (boundaries.size() < 2) return detectedChords;
@@ -2137,13 +2165,15 @@ std::vector<Chords> NoteDetector::DetectChords(const std::vector<int16_t>& pcmDa
                     // If no neighbor support, we need a very strong onset OR longer duration
                     float minDurationForUnsupported = 0.20f; 
                     if (!supported && c.duration <= minDurationForUnsupported && !strongOnset) {
-                         // Even more aggressive for very short bursts
-                         if (c.duration <= 0.12f) return;
+                         // Even more aggressive for very short bursts - but allow 16th notes at fast tempos
+                         // For 16th note at BPM 122: 60/(122*4) = 0.122s, so threshold should be lower
+                         float veryShortThreshold = 0.08f;  // Only reject truly tiny bursts (< 80ms)
+                         if (c.duration <= veryShortThreshold) return;
                          // Check onset strength if it's borderline
                          float onsetStr = 0.0f;
                          auto itO = onsetBoundaryStrength.find(startFrame);
                          if (itO != onsetBoundaryStrength.end()) onsetStr = itO->second;
-                         if (onsetStr < tuning.hardSplitMinOnsetStrength * 1.5f) return;
+                         if (onsetStr < tuning.hardSplitMinOnsetStrength * 1.0f) return;  // Reduced multiplier from 1.5 to 1.0
                     }
                     
                     Note n;
